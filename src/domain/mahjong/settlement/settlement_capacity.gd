@@ -46,6 +46,19 @@ func consume() -> bool:
 	_remaining -= 1
 	return true
 
+func apply_capacity_delta(amount: int) -> bool:
+	if not can_apply_capacity_delta(amount):
+		return false
+	modifiers.append(amount)
+	_remaining += amount
+	return true
+
+func apply_capacity_delta_preview(amount: int) -> bool:
+	return can_apply_capacity_delta(amount)
+
+func can_apply_capacity_delta(amount: int) -> bool:
+	return maximum + amount >= 0 and _remaining + amount >= 0
+
 func to_dictionary() -> Dictionary:
 	return {
 		"baseline": baseline,

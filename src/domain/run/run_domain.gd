@@ -9,6 +9,7 @@ const ContentRegistryScript = preload("res://src/content/registry/content_regist
 const ContractDefinitionScript = preload("res://src/content/definitions/contract_definition.gd")
 const CharacterPassiveDefinitionScript = preload("res://src/content/definitions/character_passive_definition.gd")
 const AlphaActTwoCatalogScript = preload("res://src/content/catalogs/alpha_act_two_catalog.gd")
+const AlphaScaleCatalogScript = preload("res://src/content/catalogs/alpha_scale_catalog.gd")
 const Phase2CatalogScript = preload("res://src/content/catalogs/phase_2_catalog.gd")
 const RuleBreakerDefinitionScript = preload("res://src/content/definitions/rule_breaker_definition.gd")
 const CombatStateScript = preload("res://src/domain/combat/combat_state.gd")
@@ -205,17 +206,31 @@ func execute_choose_contract(selected_contract_id: String) -> Dictionary:
 	_record_run_milestone("contract_chosen")
 	state.map_state.initialize(map_definition, rng_streams.map)
 	state.phase = RunPhaseScript.MAP_CHOICE
+	var events: Array = [DomainEventScript.new(DomainEventScript.CONTRACT_SELECTED, {
+		"run_id": state.run_id,
+		"contract_id": selected_contract_id,
+	})]
+	var currency_transactions: Array = []
+	var starting_refinement_tokens := _alpha_contract_reward_integer("refinement_tokens_on_contract_selection")
+	if starting_refinement_tokens > 0:
+		var token_transaction: Dictionary = economy.apply_source(
+			state,
+			RunEconomyScript.REFINEMENT_TOKENS,
+			starting_refinement_tokens,
+			RunEconomyScript.SOURCE_CONTRACT_SELECTION,
+		)
+		if not token_transaction.is_empty():
+			currency_transactions.append(token_transaction)
+			_events_for_currency_transaction(events, token_transaction)
+	events.append(_run_phase_event(previous_phase, state.phase))
+	var contract_result_data := {"contract_id": selected_contract_id, "phase": state.phase}
+	if not currency_transactions.is_empty():
+		contract_result_data["currency_transactions"] = currency_transactions.duplicate(true)
 	return {
 		"accepted": true,
 		"status": CommandResultScript.ACCEPTED,
-		"events": [
-			DomainEventScript.new(DomainEventScript.CONTRACT_SELECTED, {
-				"run_id": state.run_id,
-				"contract_id": selected_contract_id,
-			}),
-			_run_phase_event(previous_phase, state.phase),
-		],
-		"data": {"contract_id": selected_contract_id, "phase": state.phase},
+		"events": events,
+		"data": contract_result_data,
 	}
 
 func validate_select_map_node(selected_node_id: String) -> RefCounted:
@@ -263,6 +278,7 @@ func execute_select_map_node(selected_node_id: String) -> Dictionary:
 			"encounter_kind": battle.encounter_kind,
 			"enemy_ids": battle.context.enemy_ids,
 		}))
+		events.append_array(battle.setup_events)
 		events.append(_run_phase_event(RunPhaseScript.MAP_CHOICE, state.phase))
 		state.current_battle_snapshot = RunBattleSnapshotScript.new(battle.checkpoint())
 	state.map_state.last_events = events
@@ -1132,6 +1148,7 @@ func apply_battle_outcome() -> Array:
 			encounter_id_before,
 			draft_index,
 			economy.normal_skip_gold,
+			_alpha_contract_reward_flag("extra_modified_tile_choice"),
 		)
 		events.append(DomainEventScript.new(DomainEventScript.REWARD_DRAFT_CREATED, {
 			"run_id": state.run_id,
@@ -1140,14 +1157,19 @@ func apply_battle_outcome() -> Array:
 	elif encounter_kind_before == EncounterDefinitionScript.ELITE:
 		var draft_index: int = state.reward_draft_sequence
 		state.reward_draft_sequence += 1
+		var elite_pool_id := Phase2CatalogScript.REWARD_POOL_ID
+		var alpha_pool_id := AlphaScaleCatalogScript.ACT_ONE_BUILD_POOL_ID if state.act_index == 1 else AlphaScaleCatalogScript.ACT_TWO_BUILD_POOL_ID
+		if content_registry.resolve(alpha_pool_id) != null:
+			elite_pool_id = alpha_pool_id
 		state.reward_draft = reward_draft_selector.create_elite_build_draft(
 			state,
 			content_registry,
 			rng_streams.reward,
 			encounter_id_before,
 			draft_index,
-			Phase2CatalogScript.REWARD_POOL_ID,
-			economy.elite_skip_gold,
+			elite_pool_id,
+			_elite_skip_gold_reward(),
+			_alpha_contract_reward_integer("refinement_tokens_on_elite_skip"),
 		)
 		if state.reward_draft != null:
 			events.append(DomainEventScript.new(DomainEventScript.REWARD_DRAFT_CREATED, {
@@ -1187,8 +1209,8 @@ func validate_choose_reward(selected_draft_id: String, selected_option_id: Strin
 		if elite_option == null:
 			return CommandValidationScript.new(false, "INVALID_REWARD_OPTION", "The selected Elite reward option is not in the active draft.")
 		if elite_option.kind == RewardOptionScript.SKIP:
-			if elite_option.content_id != RewardOptionScript.SKIP_CONTENT_ID or elite_option.gold_delta != economy.elite_skip_gold or elite_option.refinement_token_delta != 0:
-				return CommandValidationScript.new(false, "INVALID_REWARD_OPTION", "Elite Skip must grant only its configured Gold compensation.")
+			if elite_option.content_id != RewardOptionScript.SKIP_CONTENT_ID or elite_option.gold_delta != _elite_skip_gold_reward() or elite_option.refinement_token_delta != _alpha_contract_reward_integer("refinement_tokens_on_elite_skip"):
+				return CommandValidationScript.new(false, "INVALID_REWARD_OPTION", "Elite Skip must grant only its configured Contract-adjusted compensation.")
 			return CommandValidationScript.new(true, CommandValidationScript.VALID, "", {"draft_id": selected_draft_id, "option_id": selected_option_id})
 		if elite_option.kind == RewardOptionScript.RELIC:
 			var relic = content_registry.resolve(elite_option.content_id)
@@ -1252,6 +1274,17 @@ func execute_choose_reward(selected_draft_id: String, selected_option_id: String
 				return {"accepted": false, "status": "CURRENCY_SOURCE_REJECTED", "message": "The configured Elite Skip compensation could not be applied."}
 			currency_transactions.append(skip_transaction)
 			_events_for_currency_transaction(events, skip_transaction)
+			if option.refinement_token_delta > 0:
+				var token_transaction: Dictionary = economy.apply_source(
+					state,
+					RunEconomyScript.REFINEMENT_TOKENS,
+					option.refinement_token_delta,
+					RunEconomyScript.SOURCE_ELITE_REWARD,
+				)
+				if token_transaction.is_empty():
+					return {"accepted": false, "status": "CURRENCY_SOURCE_REJECTED", "message": "The configured Elite Skip Refinement Token reward could not be applied."}
+				currency_transactions.append(token_transaction)
+				_events_for_currency_transaction(events, token_transaction)
 		var reward_data := {
 			"run_id": state.run_id,
 			"draft_id": elite_draft.draft_id,
@@ -1427,8 +1460,29 @@ func _workshop_price(service_key: String) -> int:
 		WorkshopStateScript.DUPLICATE:
 			return economy.workshop_duplicate_price
 		WorkshopStateScript.REFINEMENT_TOKEN:
-			return economy.workshop_refinement_price
+			return economy.workshop_refinement_price + _alpha_contract_risk_integer("workshop_refinement_gold_surcharge")
 	return 0
+
+func _elite_skip_gold_reward() -> int:
+	return maxi(0, economy.elite_skip_gold - _alpha_contract_risk_integer("elite_skip_gold_penalty"))
+
+func _alpha_contract_risk_integer(field_name: String) -> int:
+	if not state.contract_id.begins_with("alpha.contract."):
+		return 0
+	var contract = content_registry.resolve(state.contract_id)
+	return int(contract.risk.get(field_name, 0)) if contract is ContractDefinitionScript else 0
+
+func _alpha_contract_reward_integer(field_name: String) -> int:
+	if not state.contract_id.begins_with("alpha.contract."):
+		return 0
+	var contract = content_registry.resolve(state.contract_id)
+	return int(contract.reward.get(field_name, 0)) if contract is ContractDefinitionScript else 0
+
+func _alpha_contract_reward_flag(field_name: String) -> bool:
+	if not state.contract_id.begins_with("alpha.contract."):
+		return false
+	var contract = content_registry.resolve(state.contract_id)
+	return bool(contract.reward.get(field_name, false)) if contract is ContractDefinitionScript else false
 
 func _run_tile_instance(instance_id: String):
 	for tile_instance in state.tile_pool.tile_instances:

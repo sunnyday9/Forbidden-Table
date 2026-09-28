@@ -30,6 +30,8 @@ const ChooseEventOptionCommandScript = preload("res://src/domain/commands/choose
 const AcknowledgeRunSummaryCommandScript = preload("res://src/domain/commands/acknowledge_run_summary_command.gd")
 const DomainEventScript = preload("res://src/domain/events/domain_event.gd")
 const TileZoneScript = preload("res://src/domain/tiles/tile_zone.gd")
+const TechniqueDefinitionScript = preload("res://src/content/definitions/technique_definition.gd")
+const UseTechniqueCommandScript = preload("res://src/domain/commands/use_technique_command.gd")
 
 const ACTION_PREFIX_CHARACTER := "character:"
 const ACTION_PREFIX_CONTRACT := "contract:"
@@ -38,6 +40,7 @@ const ACTION_PREFIX_REWARD := "reward:"
 const ACTION_PREFIX_SHOP_BUY := "shop:buy:"
 const ACTION_PREFIX_WORKSHOP := "workshop:"
 const ACTION_PREFIX_EVENT := "event:"
+const ACTION_PREFIX_TECHNIQUE := "technique:"
 
 var domain
 var state
@@ -188,8 +191,42 @@ func _typed_content_actions(definition_script: Script, prefix: String, kind: Str
 		if definition.get_script() == definition_script:
 			if meta_progress_coordinator != null and not meta_progress_coordinator.is_unlocked(kind, definition.content_id):
 				continue
-			actions.append({"id": prefix + definition.content_id, "kind": kind, "target_id": definition.content_id, "details": {"content_id": definition.content_id}})
+			var details := {"content_id": definition.content_id}
+			if definition.get_script() == CharacterDefinitionScript:
+				var passive = domain.content_registry.resolve(definition.signature_passive_id)
+				details = {
+					"content_id": definition.content_id,
+					"starting_relic_id": definition.starting_relic_id,
+					"core_technique_id": definition.core_technique_id,
+					"signature_passive_id": definition.signature_passive_id,
+					"signature_passive_name": str(passive.get("display_name")) if passive != null else "",
+					"signature_passive_description": str(passive.get("description")) if passive != null else "",
+				}
+			if definition.get_script() == ContractDefinitionScript:
+				details = {
+					"content_id": definition.content_id,
+					"name": _contract_name(definition.content_id),
+					"description": _contract_description(definition),
+					"risk": definition.risk.duplicate(true),
+					"reward": definition.reward.duplicate(true),
+					"build_bias": definition.build_bias.duplicate(true),
+				}
+			actions.append({"id": prefix + definition.content_id, "kind": kind, "target_id": definition.content_id, "details": details})
 	return actions
+
+func _contract_name(content_id: String) -> String:
+	var name := content_id.get_slice(".", 2).replace("_", " ")
+	return name.capitalize()
+
+func _contract_description(definition) -> String:
+	match definition.content_id:
+		"alpha.contract.quiet_current":
+			return "Risk: begin each battle with 2 extra Pressure. Reward: begin each battle with 1 extra TP, and gain 1 Refinement Token when you skip an Elite reward."
+		"alpha.contract.open_ledger":
+			return "Risk: normal battle rewards offer no Add Tile choice outside Characters. Reward: normal battle tile rewards favor Characters and reveal Sequence as a Yaku hint."
+		"alpha.contract.brittle_compass":
+			return "Risk: Elite Skip pays 2 less Gold and Workshop refinement costs 1 extra Gold. Reward: gain 1 Refinement Token now and one extra Modified Tile choice in normal battle rewards when available."
+	return "Risk: %s. Reward: %s." % [JSON.stringify(definition.risk), JSON.stringify(definition.reward)]
 
 func _map_actions() -> Array:
 	var actions: Array = []
@@ -220,15 +257,83 @@ func _battle_actions() -> Array:
 	]
 	if domain.current_battle == null:
 		return actions
-	var battle_state: Dictionary = domain.current_battle.public_state()
-	for pattern in battle_state.get("pattern_highlights", []):
-		actions.append({"id": "battle.settle:" + str(pattern.get("candidate_id", "")), "kind": "PARTIAL_SETTLEMENT", "target_id": str(pattern.get("candidate_id", "")), "details": pattern.duplicate(true)})
-	for tile in domain.current_battle.zones.contents(TileZoneScript.HAND):
-		actions.append({"id": "battle.store:" + str(tile.instance_id), "kind": "RESERVE", "target_id": str(tile.instance_id), "details": {"tile_id": tile.definition_id, "instance_id": tile.instance_id}})
+	actions.append_array(_technique_actions())
+	if domain.current_battle.settlement_window != null:
+		for candidate in domain.current_battle.settlement_window.candidates():
+			var labels: Array[String] = []
+			for tile in candidate.tile_instances:
+				labels.append(_tile_label(tile.definition_id))
+			var details := {
+				"candidate_id": candidate.candidate_id,
+				"pattern_type": candidate.pattern_type,
+				"labels": labels,
+			}
+			actions.append({
+				"id": "battle.settle:" + str(candidate.candidate_id),
+				"kind": "PARTIAL_SETTLEMENT",
+				"target_id": str(candidate.candidate_id),
+				"details": details,
+			})
 	if domain.current_battle.can_complete_hand():
 		for interpretation in domain.current_battle.complete_hand_interpretations():
-			actions.append({"id": "battle.complete:" + str(interpretation.interpretation_id), "kind": "COMPLETE_HAND", "target_id": str(interpretation.interpretation_id), "details": interpretation.to_dictionary()})
+			actions.append({
+				"id": "battle.complete:" + str(interpretation.interpretation_id),
+				"kind": "COMPLETE_HAND",
+				"target_id": str(interpretation.interpretation_id),
+				"details": interpretation.to_dictionary(),
+			})
+	for tile in domain.current_battle.zones.contents(TileZoneScript.HAND):
+		actions.append({
+			"id": "battle.store:" + str(tile.instance_id),
+			"kind": "RESERVE",
+			"target_id": str(tile.instance_id),
+			"details": {"tile_id": tile.definition_id, "instance_id": tile.instance_id},
+		})
 	return actions
+
+func _technique_actions() -> Array:
+	var actions: Array = []
+	var build: Dictionary = domain.state.build_ownership.to_dictionary()
+	var technique_ids: Array[String] = []
+	var core_id := str(build.get("character_core_technique_id", ""))
+	if not core_id.is_empty():
+		technique_ids.append(core_id)
+	for technique_id in build.get("run_technique_ids", []):
+		if not technique_ids.has(str(technique_id)):
+			technique_ids.append(str(technique_id))
+	technique_ids.sort()
+	for technique_id in technique_ids:
+		var definition = domain.content_registry.resolve(technique_id)
+		if not definition is TechniqueDefinitionScript or definition.technique_kind == TechniqueDefinitionScript.PASSIVE:
+			continue
+		if definition.technique_kind == TechniqueDefinitionScript.SETTLEMENT:
+			if domain.current_battle.settlement_window == null or not domain.current_battle.settlement_window.has_capacity():
+				continue
+		if definition.technique_kind == TechniqueDefinitionScript.REACTION and domain.current_battle.combat_state.current_intent == null:
+			continue
+		var target_ids: Array[String] = domain.current_battle.technique_target_instance_ids(technique_id)
+		for effect_target_id in target_ids:
+			var suffix := ":%s" % effect_target_id if not effect_target_id.is_empty() else ""
+			actions.append({
+				"id": ACTION_PREFIX_TECHNIQUE + technique_id + suffix,
+				"kind": "TECHNIQUE",
+				"target_id": technique_id,
+				"details": {
+					"technique_id": technique_id,
+					"technique_kind": definition.technique_kind,
+					"tp_cost": definition.tp_cost,
+					"effect_target_id": effect_target_id,
+				},
+			})
+	return actions
+
+func _tile_label(definition_id: String) -> String:
+	var parts := definition_id.split(".")
+	if parts.size() >= 4 and parts[parts.size() - 2] == "honors":
+		return parts[parts.size() - 1].replace("_", " ").capitalize()
+	if parts.size() >= 4:
+		return "%s %s" % [parts[parts.size() - 1], parts[parts.size() - 2]]
+	return definition_id.get_slice(".", definition_id.get_slice_count(".") - 1).replace("_", " ").capitalize()
 
 func _reward_actions() -> Array:
 	var actions: Array = []
@@ -275,7 +380,15 @@ func _workshop_actions() -> Array:
 func _event_actions() -> Array:
 	var actions: Array = []
 	for option_id in domain.state.event_state.legal_choice_ids():
-		actions.append({"id": ACTION_PREFIX_EVENT + option_id, "kind": "EVENT_OPTION", "target_id": option_id, "event_id": domain.state.event_state.event_id, "entry_id": domain.state.event_state.entry_id})
+		var choice: Dictionary = domain.state.event_state.choice_by_id(option_id)
+		actions.append({
+			"id": ACTION_PREFIX_EVENT + option_id,
+			"kind": "EVENT_OPTION",
+			"target_id": option_id,
+			"event_id": domain.state.event_state.event_id,
+			"entry_id": domain.state.event_state.entry_id,
+			"details": {"choice_id": option_id, "label": str(choice.get("label", option_id))},
+		})
 	return actions
 
 func _command_for_action(action_id: String):
@@ -290,6 +403,9 @@ func _command_for_action(action_id: String):
 		"MAP_NODE": return SelectMapNodeCommandScript.new(command_id, target_id)
 		"DRAW": return DrawCommandScript.new(command_id)
 		"END_TURN": return EndTurnCommandScript.new(command_id)
+		"TECHNIQUE":
+			var details: Dictionary = action.get("details", {})
+			return UseTechniqueCommandScript.new(command_id, target_id, str(details.get("effect_target_id", "")))
 		"PARTIAL_SETTLEMENT": return SettlePatternCommandScript.new(command_id, [], "", "", false, target_id)
 		"COMPLETE_HAND": return SettleCompleteHandCommandScript.new(command_id, target_id)
 		"RESERVE": return StoreTileCommandScript.new(command_id, target_id)

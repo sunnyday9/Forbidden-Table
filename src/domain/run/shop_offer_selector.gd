@@ -59,6 +59,8 @@ func _candidates(run_state, content_registry, excluded_content_ids: Dictionary, 
 	var candidates: Array = []
 	for definition in content_registry.enumerate():
 		if definition is RelicDefinitionScript:
+			if definition.available_from_act > int(run_state.act_index):
+				continue
 			if run_state.build_ownership.owned_relic_ids.has(definition.content_id) or excluded_content_ids.has(definition.content_id):
 				continue
 			candidates.append({

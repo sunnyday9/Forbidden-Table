@@ -22,6 +22,8 @@ func run() -> Array[String]:
 	test_choice_validates_applies_and_enters_summary(failures)
 	test_pending_choices_survive_suspend_resume(failures)
 	test_reward_selection_replays_from_the_boss_boundary(failures)
+	test_act_one_rule_breaker_effects_carry_to_act_two_encounters(failures)
+	test_act_two_boss_phases_adapt_to_public_pressure(failures)
 	test_act_two_boss_offers_three_choices_after_each_act_one_choice(failures)
 	test_each_act_two_choice_applies_and_rejected_duplicates_do_not_mutate(failures)
 	test_act_two_reward_survives_suspend_resume_and_replay(failures)
@@ -150,6 +152,48 @@ func test_act_two_boss_offers_three_choices_after_each_act_one_choice(failures: 
 		else:
 			assert_true(draft.to_dictionary() == first_draft_dictionary, "Act 2 choice generation is deterministic after any Act 1 choice", failures)
 
+func test_act_one_rule_breaker_effects_carry_to_act_two_encounters(failures: Array[String]) -> void:
+	var capacity_by_rule_breaker := {
+		Phase2Catalog.BOSS_RULE_BREAKER_IDS[0]: "settlement_capacity",
+		Phase2Catalog.BOSS_RULE_BREAKER_IDS[1]: "reserve_capacity",
+		Phase2Catalog.BOSS_RULE_BREAKER_IDS[2]: "draw_capacity",
+	}
+	for index in Phase2Catalog.BOSS_RULE_BREAKER_IDS.size():
+		var rule_breaker_id: String = Phase2Catalog.BOSS_RULE_BREAKER_IDS[index]
+		var domain := _alpha_domain("boss.reward.act1.effect.%d" % index, 4915 + index)
+		domain.execute(ChooseCharacterCommand.new("%s.character" % domain.state.run_id, Phase2Catalog.CHARACTER_IDS[0]))
+		domain.execute(ChooseContractCommand.new("%s.contract" % domain.state.run_id, Phase2Catalog.CONTRACT_IDS[0]))
+		_resolve_boss_victory(domain, "base.encounter.boss")
+		var reward_draft = domain.state.reward_draft
+		var selected_option = _option_for_content_id(reward_draft, rule_breaker_id)
+		assert_true(selected_option != null, "%s is offered as the Act 1 Boss reward" % rule_breaker_id, failures)
+		if selected_option == null:
+			continue
+		var selected = domain.execute(ChooseRewardCommand.new("%s.reward" % domain.state.run_id, selected_option.option_id, reward_draft.draft_id))
+		assert_true(selected.accepted and domain.state.act_index == 2, "%s applies before the same Run enters Act 2" % rule_breaker_id, failures)
+		var save = SaveCoordinator.new().save(domain)
+		assert_true(save.accepted, "the Act 2 map boundary saves with its carried Rule Breaker", failures)
+		if not save.accepted:
+			continue
+		var loaded = SaveMapper.load_into_domain(save.snapshot.to_dictionary(), domain.content_registry)
+		assert_true(loaded.accepted, "the carried Rule Breaker resumes through the normal save pipeline", failures)
+		if not loaded.accepted:
+			continue
+		var act_two_battle = domain.encounter_factory.create(domain.state, AlphaActTwoCatalog.ACT_TWO_BOSS_ENCOUNTER_ID, domain.rng_streams, EncounterDefinition.BOSS)
+		var resumed_battle = loaded.domain.encounter_factory.create(loaded.domain.state, AlphaActTwoCatalog.ACT_TWO_BOSS_ENCOUNTER_ID, loaded.domain.rng_streams, EncounterDefinition.BOSS)
+		assert_true(act_two_battle != null and resumed_battle != null, "Act 2 creates the same battle before and after Resume", failures)
+		if act_two_battle == null or resumed_battle == null:
+			continue
+		var capacity_key: String = capacity_by_rule_breaker[rule_breaker_id]
+		var expected_capacity: int = 3 if capacity_key != "settlement_capacity" else 2
+		assert_true(act_two_battle.combat_state.get(capacity_key) == expected_capacity + 1, "%s applies its typed +1 capacity effect to the Act 2 battle" % rule_breaker_id, failures)
+		assert_true(resumed_battle.combat_state.get(capacity_key) == expected_capacity + 1, "%s effect is reconstructed after Suspend/Resume" % rule_breaker_id, failures)
+		assert_true(domain.rng_snapshot() == loaded.domain.rng_snapshot(), "creating the post-Resume battle preserves identical RNG state", failures)
+		if capacity_key == "reserve_capacity":
+			assert_true(act_two_battle.zones.reserve_capacity == act_two_battle.combat_state.reserve_capacity and act_two_battle.reserve_service.reserve_capacity == act_two_battle.combat_state.reserve_capacity, "Reserve capacity is synchronized across the battle services", failures)
+		if capacity_key == "settlement_capacity":
+			assert_true(act_two_battle.settlement_window.settlement_capacity().maximum == act_two_battle.combat_state.settlement_capacity, "Settlement Capacity is synchronized with its battle window", failures)
+
 func test_each_act_two_choice_applies_and_rejected_duplicates_do_not_mutate(failures: Array[String]) -> void:
 	var act_one_id: String = Phase2Catalog.BOSS_RULE_BREAKER_IDS[0]
 	var seed := 4920
@@ -165,6 +209,18 @@ func test_each_act_two_choice_applies_and_rejected_duplicates_do_not_mutate(fail
 			var selected_definition = domain.content_registry.resolve(act_two_id)
 			assert_true(selected.data.get("content_id", "") == act_two_id and selected.data.get("rule_key", "") == selected_definition.rule_key, "%s selection records the exact Act 2 definition and rule key" % act_two_id, failures)
 			assert_true(domain.state.terminal_summary.summary_data.get("rule_breaker_id", "") == act_two_id, "the Act 2 ending identifies its selected Rule Breaker", failures)
+			var projected_battle = domain.encounter_factory.create(domain.state, AlphaActTwoCatalog.ACT_TWO_BOSS_ENCOUNTER_ID, domain.rng_streams, EncounterDefinition.BOSS)
+			assert_true(projected_battle != null, "the selected Act 2 Rule Breaker resolves through the existing BattleDomain effect seam", failures)
+			if projected_battle != null:
+				var capacity_by_rule_breaker := {
+					AlphaActTwoCatalog.ACT_TWO_BOSS_RULE_BREAKER_IDS[0]: "settlement_capacity",
+					AlphaActTwoCatalog.ACT_TWO_BOSS_RULE_BREAKER_IDS[1]: "reserve_capacity",
+					AlphaActTwoCatalog.ACT_TWO_BOSS_RULE_BREAKER_IDS[2]: "draw_capacity",
+				}
+				var selected_capacity: String = capacity_by_rule_breaker[act_two_id]
+				var base_capacity: int = 2 if selected_capacity == "settlement_capacity" else 3
+				var carried_act_one_bonus: int = 1 if selected_capacity == "settlement_capacity" else 0
+				assert_true(projected_battle.combat_state.get(selected_capacity) == base_capacity + carried_act_one_bonus + 1, "%s adds its own typed effect on top of the carried Act 1 Rule Breaker" % act_two_id, failures)
 		seed += 1
 
 	var invalid_domain := _act_two_boss_reward_domain("boss.reward.act2.invalid", 4930, act_one_id)
@@ -196,6 +252,47 @@ func test_each_act_two_choice_applies_and_rejected_duplicates_do_not_mutate(fail
 	assert_true(duplicate_domain.checkpoint() == checkpoint_before_duplicate, "a duplicate Act 2 choice leaves RunState unchanged", failures)
 	assert_true(duplicate_domain.rng_snapshot() == rng_before_duplicate, "a duplicate Act 2 choice leaves RNG unchanged", failures)
 	assert_true(duplicate_domain.replay_record.commands.size() == replay_count_before_duplicate, "a duplicate Act 2 choice is excluded from replay", failures)
+
+func test_act_two_boss_phases_adapt_to_public_pressure(failures: Array[String]) -> void:
+	var domain := _alpha_domain("boss.act2.adaptation", 4950)
+	domain.execute(ChooseCharacterCommand.new("boss.act2.adaptation.character", Phase2Catalog.CHARACTER_IDS[0]))
+	domain.execute(ChooseContractCommand.new("boss.act2.adaptation.contract", Phase2Catalog.CONTRACT_IDS[0]))
+	var normal_battle = domain.encounter_factory.create(
+		domain.state,
+		AlphaActTwoCatalog.ACT_TWO_NORMAL_ENCOUNTER_IDS[0],
+		domain.rng_streams,
+		EncounterDefinition.NORMAL,
+	)
+	assert_true(normal_battle != null, "the Act 2 pressure surveyor encounter resolves from its typed catalog", failures)
+	if normal_battle != null:
+		normal_battle.combat_state.pressure = 3
+		var intent_result = normal_battle.combat_resolver.resolve_enemy_intent(normal_battle.combat_state)
+		assert_true(intent_result.terminal_outcome == "ONGOING", "the Act 2 Normal intent resolves without ending the battle", failures)
+		assert_true(normal_battle.combat_state.current_intent.intent_id == "%s.press" % AlphaActTwoCatalog.ACT_TWO_NORMAL_ENEMY_IDS[0], "the pressure surveyor selects its high-pressure branch after the public threshold is reached", failures)
+
+	var battle = domain.encounter_factory.create(
+		domain.state,
+		AlphaActTwoCatalog.ACT_TWO_BOSS_ENCOUNTER_ID,
+		domain.rng_streams,
+		EncounterDefinition.BOSS,
+	)
+	assert_true(battle != null, "the Act 2 Boss encounter resolves through the existing encounter factory", failures)
+	if battle == null:
+		return
+	var combat_state = battle.combat_state
+	assert_true(combat_state.boss_phase_count == 3 and combat_state.boss_phase_id == "counterfeit_tempo", "the Act 2 Boss begins in its first of three named phases", failures)
+	combat_state.pressure = 8
+	var first_transition = battle.combat_resolver.resolve_player_action(combat_state, combat_state.enemy_hp)
+	assert_true(first_transition.terminal_outcome == "ONGOING" and combat_state.boss_phase_id == "mirrored_build", "the first phase advances without ending the Boss battle", failures)
+	assert_true(combat_state.pressure == 7, "the second phase applies its authored pressure relief", failures)
+	var adaptive_intent = battle.combat_resolver.resolve_enemy_intent(combat_state)
+	assert_true(adaptive_intent.terminal_outcome == "ONGOING", "the second-phase Intent resolves", failures)
+	assert_true(combat_state.current_intent.intent_id == "%s.reflected.strike" % AlphaActTwoCatalog.ACT_TWO_BOSS_ID, "the mirrored phase chooses its high-pressure response from public state", failures)
+	var second_transition = battle.combat_resolver.resolve_player_action(combat_state, combat_state.enemy_hp)
+	assert_true(second_transition.terminal_outcome == "ONGOING" and combat_state.boss_phase_id == "final_contract", "the second phase advances to the final public phase", failures)
+	assert_true(combat_state.pressure == 6 and combat_state.pressure_limit == 10, "the final phase applies its own pressure limit and authored relief", failures)
+	var final_transition = battle.combat_resolver.resolve_player_action(combat_state, combat_state.enemy_hp)
+	assert_true(final_transition.terminal_outcome == "VICTORY", "defeating the final Act 2 Boss phase produces Victory", failures)
 
 func test_act_two_reward_survives_suspend_resume_and_replay(failures: Array[String]) -> void:
 	var source := _act_two_boss_reward_domain("boss.reward.act2.save", 4940, Phase2Catalog.BOSS_RULE_BREAKER_IDS[1])
@@ -254,7 +351,7 @@ func _act_two_boss_reward_domain(run_id: String, seed: int, act_one_rule_breaker
 	domain.execute(ChooseRewardCommand.new("%s.act_one.reward" % run_id, act_one_option.option_id, act_one_draft.draft_id))
 	if domain.state.act_index != 2:
 		return domain
-	_resolve_boss_victory(domain, "base.encounter.boss")
+	_resolve_boss_victory(domain, AlphaActTwoCatalog.ACT_TWO_BOSS_ENCOUNTER_ID)
 	return domain
 
 func _resolve_boss_victory(domain: RunDomain, encounter_id: String) -> void:

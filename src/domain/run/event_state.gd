@@ -48,6 +48,14 @@ func begin(
 	entry_sequence += 1
 	return true
 
+func restore_authored_choices(definition) -> bool:
+	if not active or not definition is EventDefinitionScript or definition.content_id != event_id:
+		return false
+	if legal_choice_ids() != definition.legal_choice_ids():
+		return false
+	choices = definition.choices.duplicate(true)
+	return true
+
 func choice_by_id(choice_id: String):
 	for choice in choices:
 		if choice is Dictionary and str(choice.get("choice_id", "")) == choice_id:

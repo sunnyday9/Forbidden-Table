@@ -3,6 +3,7 @@ extends RefCounted
 
 const ContentRegistry = preload("res://src/content/registry/content_registry.gd")
 const DomainEvent = preload("res://src/domain/events/domain_event.gd")
+const AlphaActTwoCatalog = preload("res://src/content/catalogs/alpha_act_two_catalog.gd")
 const MiniActMapCatalog = preload("res://src/content/catalogs/mini_act_map_catalog.gd")
 const Phase2Catalog = preload("res://src/content/catalogs/phase_2_catalog.gd")
 const Phase2V1BossRewardSuspendSnapshotFixture = preload("res://tests/fixtures/phase2_v1_boss_reward_suspend_snapshot.gd")
@@ -27,6 +28,7 @@ const ContractDefinition = preload("res://src/content/definitions/contract_defin
 const RelicDefinition = preload("res://src/content/definitions/relic_definition.gd")
 const TechniqueDefinition = preload("res://src/content/definitions/technique_definition.gd")
 const TileDefinition = preload("res://src/content/definitions/tile_definition.gd")
+const RunStartingPoolFixture = preload("res://tests/fixtures/run_character_starting_pool_fixture.gd")
 
 const INTRO := "base.map_node.intro"
 const LEFT := "base.map_node.normal.left"
@@ -58,6 +60,7 @@ func run() -> Array[String]:
 func test_act_one_boss_reward_starts_a_fresh_act_two_map(failures: Array[String]) -> void:
 	var registry := ContentRegistry.new()
 	Phase2Catalog.register_all(registry)
+	AlphaActTwoCatalog.register_all(registry)
 	var v1_snapshot = Phase2V1BossRewardSuspendSnapshotFixture.suspend_snapshot()
 	var migrated = SaveMapper.load_phase2_v1_suspend_snapshot_into_domain(v1_snapshot, registry)
 	if not migrated.accepted:
@@ -125,6 +128,7 @@ func test_act_one_boss_reward_starts_a_fresh_act_two_map(failures: Array[String]
 func test_act_transition_carries_run_effects_and_clears_act_interactions(failures: Array[String]) -> void:
 	var registry := ContentRegistry.new()
 	Phase2Catalog.register_all(registry)
+	AlphaActTwoCatalog.register_all(registry)
 	var migrated = SaveMapper.load_phase2_v1_suspend_snapshot_into_domain(
 		Phase2V1BossRewardSuspendSnapshotFixture.suspend_snapshot(),
 		registry,
@@ -146,16 +150,19 @@ func test_act_transition_carries_run_effects_and_clears_act_interactions(failure
 		act_effect.instance_id: act_effect,
 	}
 	source.state.shop_state.begin("base.map_node.shop", "fixture.shop", [], 1, {})
+	source.state.shop_state.mark_completed()
 	source.state.workshop_state.begin("base.map_node.workshop", "fixture.workshop")
+	source.state.workshop_state.mark_completed()
 	var event_definition = registry.resolve("base.event.risk_bargain")
 	source.state.event_state.begin("base.map_node.event.left", "fixture.event", event_definition, source.rng_streams.event.snapshot())
+	source.state.event_state.mark_completed("accept")
 	var stable_save = SaveCoordinator.new().save(source)
 	if not stable_save.accepted:
 		assert_true(false, "the configured state is saved at the stable Boss reward boundary", failures)
 		return
 	var resumed = SaveMapper.load_into_domain(stable_save.snapshot.to_dictionary(), registry)
 	if not resumed.accepted:
-		assert_true(false, "the fixture resumes before the Act transition", failures)
+		assert_true(false, "the fixture resumes before the Act transition: %s %s" % [str(resumed.get("code", "")), str(resumed.get("errors", []))], failures)
 		return
 	var domain = resumed.domain
 	var active_reward = domain.state.reward_draft
@@ -182,6 +189,7 @@ func test_act_transition_carries_run_effects_and_clears_act_interactions(failure
 func test_act_two_map_identity_round_trips_at_stable_boundary(failures: Array[String]) -> void:
 	var registry := ContentRegistry.new()
 	Phase2Catalog.register_all(registry)
+	AlphaActTwoCatalog.register_all(registry)
 	var migrated = SaveMapper.load_phase2_v1_suspend_snapshot_into_domain(
 		Phase2V1BossRewardSuspendSnapshotFixture.suspend_snapshot(),
 		registry,
@@ -224,6 +232,10 @@ func test_act_two_map_identity_round_trips_at_stable_boundary(failures: Array[St
 	assert_true(resumed_domain.state.map_state.current_node_id == "base.map_node.act_two.intro", "Suspend/Resume preserves the mandatory Act 2 entry node", failures)
 	var next_node = resumed_domain.execute(SelectMapNodeCommand.new("map.act-two-resume.next", "base.map_node.act_two.normal.left"))
 	assert_true(next_node.accepted and resumed_domain.state.phase == RunPhase.BATTLE, "the resumed Act 2 MapDefinition accepts an adjacent Act 2 route", failures)
+	if next_node.accepted:
+		var selected_encounter_id: String = resumed_domain.state.map_state.payload_ids["base.map_node.act_two.normal.left"]
+		assert_true(selected_encounter_id.begins_with("alpha.encounter.act_two.normal.left"), "the selected Act 2 Normal node resolves to its Act 2 encounter variant", failures)
+		assert_true(resumed_domain.current_battle != null and resumed_domain.current_battle.encounter_id == selected_encounter_id, "the BattleDomain uses the selected Act 2 encounter identity", failures)
 
 func test_act_two_boss_reward_selection_ends_run_without_act_three(failures: Array[String]) -> void:
 	var domain = _act_two_boss_reward_boundary()
@@ -258,6 +270,7 @@ func test_act_two_boss_reward_selection_ends_run_without_act_three(failures: Arr
 func _act_two_boss_reward_boundary():
 	var registry := ContentRegistry.new()
 	Phase2Catalog.register_all(registry)
+	AlphaActTwoCatalog.register_all(registry)
 	var migrated = SaveMapper.load_phase2_v1_suspend_snapshot_into_domain(
 		Phase2V1BossRewardSuspendSnapshotFixture.suspend_snapshot(),
 		registry,
@@ -318,6 +331,25 @@ func test_act_two_authored_graph_meets_the_same_topology_contract(failures: Arra
 	assert_true(definition.branch_decision_count_before("base.map_node.act_two.elite") >= 2, "Act 2 has meaningful branches before the Elite", failures)
 	assert_true(definition.has_route_through(["base.map_node.act_two.shop", "base.map_node.act_two.workshop"], "base.map_node.act_two.boss"), "an Act 2 route exposes both services before the Boss", failures)
 	assert_true(definition.node_ids.filter(func(node_id: String): return act_one.node_ids.has(node_id)).is_empty(), "Act 2 node IDs are distinct from the preserved Act 1 topology", failures)
+	var encounter_by_node := {
+		"base.map_node.act_two.intro": AlphaActTwoCatalog.ACT_TWO_NORMAL_ENCOUNTER_IDS[0],
+		"base.map_node.act_two.normal.left": AlphaActTwoCatalog.ACT_TWO_NORMAL_ENCOUNTER_IDS[1],
+		"base.map_node.act_two.normal.right": AlphaActTwoCatalog.ACT_TWO_NORMAL_ENCOUNTER_IDS[2],
+		"base.map_node.act_two.normal.mid": AlphaActTwoCatalog.ACT_TWO_NORMAL_ENCOUNTER_IDS[3],
+		"base.map_node.act_two.elite": AlphaActTwoCatalog.ACT_TWO_ELITE_ENCOUNTER_ID,
+		"base.map_node.act_two.boss": AlphaActTwoCatalog.ACT_TWO_BOSS_ENCOUNTER_ID,
+	}
+	for node_id in encounter_by_node:
+		var node = definition.node_definition(node_id)
+		var encounter_id: String = encounter_by_node[node_id]
+		assert_true(node.content_reference_id == encounter_id, "%s references its Act 2 encounter catalog entry" % node_id, failures)
+		assert_true(node.payload_options == ["%s.a" % encounter_id, "%s.b" % encounter_id], "%s keeps deterministic variants within its Act 2 encounter" % node_id, failures)
+	var event_ids: Array = definition.node_definition("base.map_node.act_two.event.left").payload_options.duplicate()
+	event_ids.append_array(definition.node_definition("base.map_node.act_two.event.right").payload_options)
+	var expected_event_ids: Array = AlphaActTwoCatalog.ACT_TWO_EVENT_IDS.duplicate()
+	event_ids.sort()
+	expected_event_ids.sort()
+	assert_true(event_ids == expected_event_ids, "both Act 2 Event opportunities can select each of the six new Event identities", failures)
 
 func test_contract_choice_initializes_visible_deterministic_map(failures: Array[String]) -> void:
 	var domain := _prepared_domain("map.visibility", 101)
@@ -419,12 +451,13 @@ func _prepared_domain(run_id: String, seed: int) -> RunDomain:
 func _registry() -> ContentRegistry:
 	var registry := ContentRegistry.new()
 	registry.register(TileDefinition.new("base.tile.characters.1", "characters", 1))
+	RunStartingPoolFixture.register_required_tiles(registry)
 	registry.register(RelicDefinition.new("base.relic.open_hand"))
 	registry.register(TechniqueDefinition.new("base.technique.core.sequence_line", TechniqueDefinition.CORE, 1))
 	registry.register(ContentDefinition.new("base.passive.sequence"))
 	registry.register(CharacterDefinition.new(
 		"base.character.sequence",
-		["base.tile.characters.1"],
+		RunStartingPoolFixture.sequence_character_bias(),
 		"base.relic.open_hand",
 		"base.technique.core.sequence_line",
 		"base.passive.sequence",

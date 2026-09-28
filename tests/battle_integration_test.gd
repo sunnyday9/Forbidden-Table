@@ -22,6 +22,7 @@ const RunPhase = preload("res://src/domain/run/run_phase.gd")
 const RunTileInstanceRecord = preload("res://src/domain/run/run_tile_instance_record.gd")
 const TechniqueDefinition = preload("res://src/content/definitions/technique_definition.gd")
 const TileDefinition = preload("res://src/content/definitions/tile_definition.gd")
+const RunStartingPoolFixture = preload("res://tests/fixtures/run_character_starting_pool_fixture.gd")
 const ChooseCharacterCommand = preload("res://src/domain/commands/choose_character_command.gd")
 const ChooseContractCommand = preload("res://src/domain/commands/choose_contract_command.gd")
 const ResolveEnemyIntentCommand = preload("res://src/domain/commands/resolve_enemy_intent_command.gd")
@@ -41,6 +42,7 @@ func test_normal_node_creates_isolated_data_driven_battle(failures: Array[String
 	var domain := RunDomain.new("run.battle.entry", 1234, _registry())
 	domain.execute(ChooseCharacterCommand.new("battle.entry.character", "base.character.sequence"))
 	domain.execute(ChooseContractCommand.new("battle.entry.contract", "base.contract.pressure"))
+	domain.state.tile_pool.tile_instances.clear()
 	domain.state.tile_pool.add_tile_instance(RunTileInstanceRecord.new(
 		"run.battle.tile.1",
 		"base.tile.characters.1",
@@ -183,12 +185,13 @@ func test_factory_rejects_invalid_enemy_without_mutation(failures: Array[String]
 func _registry() -> ContentRegistry:
 	var registry := ContentRegistry.new()
 	registry.register(TileDefinition.new("base.tile.characters.1", "characters", 1))
+	RunStartingPoolFixture.register_required_tiles(registry)
 	registry.register(RelicDefinition.new("base.relic.open_hand"))
 	registry.register(TechniqueDefinition.new("base.technique.core.sequence_line", TechniqueDefinition.CORE, 1))
 	registry.register(ContentDefinition.new("base.passive.sequence"))
 	registry.register(CharacterDefinition.new(
 		"base.character.sequence",
-		["base.tile.characters.1"],
+		RunStartingPoolFixture.sequence_character_bias(),
 		"base.relic.open_hand",
 		"base.technique.core.sequence_line",
 		"base.passive.sequence",

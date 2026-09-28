@@ -54,6 +54,12 @@ func set_settlement_capacity(settlement_capacity) -> void:
 		settlement_capacity = SettlementCapacityScript.new(settlement_capacity)
 	_settlement_capacity = settlement_capacity
 
+func apply_capacity_delta(amount: int) -> bool:
+	return _settlement_capacity != null and _settlement_capacity.apply_capacity_delta(amount)
+
+func can_apply_capacity_delta(amount: int) -> bool:
+	return _settlement_capacity != null and _settlement_capacity.can_apply_capacity_delta(amount)
+
 func has_capacity() -> bool:
 	return _open and _settlement_capacity.can_spend()
 

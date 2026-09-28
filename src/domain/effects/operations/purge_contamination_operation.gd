@@ -13,7 +13,7 @@ func validate(context, _targets: Dictionary) -> String:
 	var service = context.resolve_contamination_service() if context != null and context.has_method("resolve_contamination_service") else null
 	if service == null:
 		return "NO_CONTAMINATION_SERVICE"
-	var tile = service.observe(instance_id)
+	var tile = service.observe(_target_id(context))
 	if tile == null:
 		return ContaminationResultScript.INVALID_TILE
 	if not tile.can_purge_contamination:
@@ -21,7 +21,10 @@ func validate(context, _targets: Dictionary) -> String:
 	return ""
 
 func apply(context, _targets: Dictionary, sequence_index: int, _effect_id: String) -> Array:
-	return context.resolve_contamination_service().purge_contamination(instance_id, sequence_index).events
+	return context.resolve_contamination_service().purge_contamination(_target_id(context), sequence_index).events
+
+func _target_id(context) -> String:
+	return instance_id if not instance_id.is_empty() else str(context.get("effect_target_id"))
 
 func to_dictionary() -> Dictionary:
 	return {"operation_id": operation_id, "instance_id": instance_id}

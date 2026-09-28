@@ -66,7 +66,9 @@ func test_resume_rejects_an_unverified_repeat_claim(failures: Array[String]) -> 
 
 func test_cli_resume_rejects_a_forged_comparison(failures: Array[String]) -> void:
 	var project_path := ProjectSettings.globalize_path("res://")
-	var scratch_path := ProjectSettings.globalize_path("res://.godot/alpha_corpus_resume_test")
+	var scratch_path := ProjectSettings.globalize_path(
+		"res://.godot/alpha_corpus_resume_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	)
 	DirAccess.make_dir_recursive_absolute(scratch_path)
 	var smoke_path := scratch_path.path_join("smoke.jsonl")
 	var resume_path := scratch_path.path_join("forged-resume.jsonl")
@@ -136,6 +138,10 @@ func _cleanup_files(paths: Array[String]) -> void:
 	for path in paths:
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
+	if not paths.is_empty():
+		var scratch_path := paths[0].get_base_dir()
+		if DirAccess.dir_exists_absolute(scratch_path):
+			DirAccess.remove_absolute(scratch_path)
 
 func _sample_attempt(attempt_case: Dictionary) -> Dictionary:
 	return {

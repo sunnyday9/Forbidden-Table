@@ -9,6 +9,7 @@ func run() -> Array[String]:
 	test_coverage_comes_from_factual_attempt_events(failures)
 	test_real_normal_reward_event_shape_counts_as_coverage(failures)
 	test_exact_gate_cohort_counts_valid_defeat_and_actual_coverage(failures)
+	test_incremental_aggregation_consumes_attempts(failures)
 	test_not_yet_introduced_requirements_are_reported_without_coverage(failures)
 	for failure in failures:
 		push_error(failure)
@@ -91,6 +92,29 @@ func test_exact_gate_cohort_counts_valid_defeat_and_actual_coverage(failures: Ar
 	assert_true(coverage.get("contracts", {}).get("observed_ids", []) == ["base.contract.a", "base.contract.b", "base.contract.c"], "roster coverage uses ContractSelected events rather than attempt labels", failures)
 	assert_true(coverage.get("policies", {}).get("observed_ids", []) == ["Complete", "Hybrid", "Partial"], "all three required strategy policies are evidenced by actual attempt records", failures)
 	assert_true(not result.get("alpha_full_roster_claim", true), "current-gate evidence is not mislabeled as full Alpha-roster evidence", failures)
+
+func test_incremental_aggregation_consumes_attempts(failures: Array[String]) -> void:
+	var profile := _profile(1)
+	var attempt := _valid_act_one_defeat()
+	var expected: Dictionary = SimulationGateRunnerScript.aggregate(profile, [attempt])
+	var transient_payload: RefCounted = RefCounted.new()
+	var transient_payload_ref: WeakRef = weakref(transient_payload)
+	attempt["trace_payload_probe"] = transient_payload
+	var accumulator: Dictionary = SimulationGateRunnerScript.create_accumulator(profile)
+	SimulationGateRunnerScript.add_attempt(accumulator, attempt, 0)
+	attempt.clear()
+	transient_payload = null
+	assert_true(
+		transient_payload_ref.get_ref() == null,
+		"the incremental accumulator releases the full source attempt before final aggregation",
+		failures,
+	)
+	var streamed: Dictionary = SimulationGateRunnerScript.finish_accumulator(accumulator)
+	assert_true(
+		streamed == expected,
+		"incremental aggregation preserves the existing gate report after source attempts are released",
+		failures,
+	)
 
 func test_not_yet_introduced_requirements_are_reported_without_coverage(failures: Array[String]) -> void:
 	var profile := _profile(1000)

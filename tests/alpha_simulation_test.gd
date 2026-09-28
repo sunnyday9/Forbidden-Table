@@ -7,11 +7,13 @@ const AlphaFailureClassifierScript = preload("res://src/infrastructure/simulatio
 const AlphaSimulationRunnerScript = preload("res://src/infrastructure/simulation/alpha_simulation_runner.gd")
 const AlphaSimulationStartingPoolFixtureScript = preload("res://src/infrastructure/simulation/alpha_simulation_starting_pool_fixture.gd")
 const AlphaActTwoCatalogScript = preload("res://src/content/catalogs/alpha_act_two_catalog.gd")
+const AlphaScaleCatalogScript = preload("res://src/content/catalogs/alpha_scale_catalog.gd")
 const Phase2CatalogScript = preload("res://src/content/catalogs/phase_2_catalog.gd")
 
 func run() -> Array[String]:
 	var failures: Array[String] = []
 	test_gate_manifest_is_stable_and_does_not_overclaim_roster_coverage(failures)
+	test_scale_manifest_and_runner_cover_the_full_roster(failures)
 	test_repeated_attempts_compare_authoritative_trace_not_machine_timing(failures)
 	test_valid_defeat_and_harness_failures_are_classified_separately(failures)
 	test_act_two_boss_reward_gap_is_content_unavailable_not_a_soft_lock(failures)
@@ -86,6 +88,46 @@ func test_gate_manifest_is_stable_and_does_not_overclaim_roster_coverage(failure
 	assert_true(future_gate.get("available_reward_paths", []).has("ACT_2_BOSS_RULE_BREAKER_THREE_CHOICES"), "a later gate can declare the Act 2 Boss pool available", failures)
 	assert_true(not future_gate.get("not_yet_introduced_reward_paths", []).has("ACT_2_BOSS_RULE_BREAKER_THREE_CHOICES"), "future available content is not mislabeled as unavailable", failures)
 	assert_true(not future_gate.get("not_yet_introduced_content_ids", []).has("alpha.act_two.boss_rule_breaker_pool"), "future available Boss content is not left in the unavailable ID list", failures)
+
+func test_scale_manifest_and_runner_cover_the_full_roster(failures: Array[String]) -> void:
+	var scale_characters := AlphaScaleCatalogScript.all_character_ids()
+	var scale_contracts := AlphaScaleCatalogScript.all_contract_ids()
+	var config := {
+		"schema_version": 1,
+		"content_version": "content.alpha.scale.v1",
+		"gate_profiles": [{
+			"gate_id": "scale",
+			"attempt_count": SimulationManifestScript.RUNS_REQUIRED_PER_GATE,
+			"seed_start": 9900,
+			"policy_ids": ["Partial", "Complete", "Hybrid"],
+			"character_ids": scale_characters,
+			"contract_ids": scale_contracts,
+			"route_ids": ["EVENT", "SERVICE"],
+			"required_character_ids": scale_characters,
+			"required_contract_ids": scale_contracts,
+		}],
+	}
+	var manifest = SimulationManifestScript.new(config, scale_characters, scale_contracts)
+	var scale_profile: Dictionary = manifest.to_dictionary().get("gates", {}).get("scale", {})
+	assert_true(manifest.is_valid(), "the Scale simulation manifest accepts the expanded roster", failures)
+	assert_true(scale_profile.get("character_ids", []).size() == 3 and scale_profile.get("contract_ids", []).size() == 6, "Scale coverage schedules all three Characters and six Contracts", failures)
+	assert_true(scale_profile.get("missing_character_content_ids", []).is_empty() and scale_profile.get("missing_contract_content_ids", []).is_empty(), "the full Scale roster is available in the manifest content set", failures)
+
+	var attempt_case := {
+		"attempt_id": "scale.roster.00001",
+		"attempt_index": 0,
+		"gate_id": "scale",
+		"seed": 9900,
+		"policy_id": "Complete",
+		"character_id": AlphaScaleCatalogScript.CHARACTER_ID,
+		"contract_id": AlphaScaleCatalogScript.CONTRACT_IDS[2],
+		"route_id": "EVENT",
+		"starting_pool_fixture_id": AlphaSimulationStartingPoolFixtureScript.FIXTURE_ID,
+	}
+	var attempt: Dictionary = AlphaSimulationRunnerScript.new().run_attempt(attempt_case, manifest.manifest_hash(), 2)
+	assert_true(attempt.get("content_available", false), "the Scale runner registers the added Character and Contract content bundle", failures)
+	assert_true(_has_selected_content(attempt.get("events", []), "CharacterSelected", "character_id", AlphaScaleCatalogScript.CHARACTER_ID), "the Scale runner selects the third Character through its real command", failures)
+	assert_true(_has_selected_content(attempt.get("events", []), "ContractSelected", "contract_id", AlphaScaleCatalogScript.CONTRACT_IDS[2]), "the Scale runner selects the sixth Contract through its real command", failures)
 
 func test_repeated_attempts_compare_authoritative_trace_not_machine_timing(failures: Array[String]) -> void:
 	var first := {
@@ -422,6 +464,13 @@ func _has_event(events: Array, event_type: String) -> bool:
 	for event in events:
 		if event is Dictionary and str(event.get("event_type", "")) == event_type:
 			return true
+	return false
+
+func _has_selected_content(events: Array, event_type: String, content_key: String, content_id: String) -> bool:
+	for event in events:
+		if event is Dictionary and str(event.get("event_type", "")) == event_type:
+			if str(event.get("data", {}).get(content_key, "")) == content_id:
+				return true
 	return false
 
 func _has_command_type(commands: Array, command_type: String) -> bool:

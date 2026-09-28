@@ -17,6 +17,7 @@ const RunPhase = preload("res://src/domain/run/run_phase.gd")
 const RunTileInstanceRecord = preload("res://src/domain/run/run_tile_instance_record.gd")
 const TechniqueDefinition = preload("res://src/content/definitions/technique_definition.gd")
 const TileDefinition = preload("res://src/content/definitions/tile_definition.gd")
+const RunStartingPoolFixture = preload("res://tests/fixtures/run_character_starting_pool_fixture.gd")
 const TileModifierDefinition = preload("res://src/content/definitions/tile_modifier_definition.gd")
 const ChooseCharacterCommand = preload("res://src/domain/commands/choose_character_command.gd")
 const ChooseContractCommand = preload("res://src/domain/commands/choose_contract_command.gd")
@@ -146,13 +147,14 @@ func _registry() -> ContentRegistry:
 		TileDefinition.new("base.tile.dots.1", "dots", 1),
 	]:
 		registry.register(tile)
+	RunStartingPoolFixture.register_required_tiles(registry)
 	registry.register(TileModifierDefinition.new("base.modifier.ritual_mark", "RITUAL_MARK", 1))
 	registry.register(RelicDefinition.new("base.relic.open_hand"))
 	registry.register(TechniqueDefinition.new("base.technique.core.sequence_line", TechniqueDefinition.CORE, 1))
 	registry.register(ContentDefinition.new("base.passive.sequence"))
 	registry.register(CharacterDefinition.new(
 		"base.character.sequence",
-		["base.tile.characters.1", "base.tile.characters.2"],
+		RunStartingPoolFixture.sequence_character_bias(),
 		"base.relic.open_hand",
 		"base.technique.core.sequence_line",
 		"base.passive.sequence",

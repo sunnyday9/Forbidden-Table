@@ -16,6 +16,12 @@ const ACT_2_BOSS_POOL_CONTENT_ID := "alpha.act_two.boss_rule_breaker_pool"
 const VALID_OUTCOMES := ["VICTORY", "DEFEAT"]
 
 static func aggregate(gate_profile: Dictionary, attempt_results: Array) -> Dictionary:
+	var accumulator := create_accumulator(gate_profile)
+	for index in range(attempt_results.size()):
+		add_attempt(accumulator, attempt_results[index], index)
+	return finish_accumulator(accumulator)
+
+static func create_accumulator(gate_profile: Dictionary) -> Dictionary:
 	var gate_id := str(gate_profile.get("gate_id", ""))
 	var profile_attempt_count := int(gate_profile.get("attempt_count", 0))
 	var profile_required_count := int(gate_profile.get("required_run_count", REQUIRED_ATTEMPT_COUNT))
@@ -61,51 +67,108 @@ static func aggregate(gate_profile: Dictionary, attempt_results: Array) -> Dicti
 		"act_2_boss_three_choice_pool_available": false,
 		"unavailable_content_ids": {},
 	}
-	var seen_attempt_ids := {}
-	var duplicate_attempt_ids: Array[String] = []
-	var invalid_attempts: Array[Dictionary] = []
-	var attempt_failure_count := 0
-	var valid_victory_count := 0
-	var valid_defeat_count := 0
-	var outcome_counts := {"VICTORY": 0, "DEFEAT": 0}
+	return {
+		"gate_id": gate_id,
+		"profile_attempt_count": profile_attempt_count,
+		"profile_errors": profile_errors,
+		"required_characters": required_characters,
+		"required_contracts": required_contracts,
+		"required_policies": required_policies,
+		"required_boundaries": required_boundaries,
+		"required_rewards": required_rewards,
+		"available_reward_paths": available_reward_paths,
+		"not_yet_reward_paths": not_yet_reward_paths,
+		"not_yet_characters": _strings(gate_profile.get("not_yet_introduced_character_ids", [])) + _strings(gate_profile.get("missing_character_content_ids", [])),
+		"not_yet_contracts": _strings(gate_profile.get("not_yet_introduced_contract_ids", [])) + _strings(gate_profile.get("missing_contract_content_ids", [])),
+		"not_yet_boundaries": _strings(gate_profile.get("not_yet_introduced_act_boundaries", [])),
+		"not_yet_content_ids": _strings(gate_profile.get("not_yet_introduced_content_ids", [])),
+		"not_yet_requirement_ids": _strings(gate_profile.get("not_yet_introduced_requirement_ids", [])),
+		"observed": observed,
+		"seen_attempt_ids": {},
+		"duplicate_attempt_ids": [],
+		"invalid_attempts": [],
+		"attempt_failure_count": 0,
+		"valid_victory_count": 0,
+		"valid_defeat_count": 0,
+		"outcome_counts": {"VICTORY": 0, "DEFEAT": 0},
+		"policy_distribution": {"Complete": 0, "Hybrid": 0, "Partial": 0},
+		"attempts_received": 0,
+	}
 
-	for index in range(attempt_results.size()):
-		var attempt_value = attempt_results[index]
-		if not attempt_value is Dictionary:
-			invalid_attempts.append({"index": index, "attempt_id": "", "errors": ["INVALID_ATTEMPT_RECORD"]})
-			attempt_failure_count += 1
-			continue
-		var attempt: Dictionary = attempt_value
-		var attempt_id := str(attempt.get("attempt_id", ""))
-		var errors := _attempt_errors(attempt, gate_id)
-		if attempt_id.is_empty():
-			errors.append("MISSING_ATTEMPT_ID")
-		elif seen_attempt_ids.has(attempt_id):
-			if not duplicate_attempt_ids.has(attempt_id):
-				duplicate_attempt_ids.append(attempt_id)
-			errors.append("DUPLICATE_ATTEMPT_ID")
+static func add_attempt(accumulator: Dictionary, attempt_value, index: int = -1) -> void:
+	var attempt_index := int(accumulator.get("attempts_received", 0))
+	accumulator["attempts_received"] = attempt_index + 1
+	if index >= 0:
+		attempt_index = index
+	if not attempt_value is Dictionary:
+		var invalid_attempts: Array = accumulator.get("invalid_attempts", [])
+		invalid_attempts.append({"index": attempt_index, "attempt_id": "", "errors": ["INVALID_ATTEMPT_RECORD"]})
+		accumulator["attempt_failure_count"] = int(accumulator.get("attempt_failure_count", 0)) + 1
+		return
+
+	var attempt: Dictionary = attempt_value
+	var gate_id := str(accumulator.get("gate_id", ""))
+	var attempt_id := str(attempt.get("attempt_id", ""))
+	var errors := _attempt_errors(attempt, gate_id)
+	var seen_attempt_ids: Dictionary = accumulator.get("seen_attempt_ids", {})
+	var duplicate_attempt_ids: Array = accumulator.get("duplicate_attempt_ids", [])
+	if attempt_id.is_empty():
+		errors.append("MISSING_ATTEMPT_ID")
+	elif seen_attempt_ids.has(attempt_id):
+		if not duplicate_attempt_ids.has(attempt_id):
+			duplicate_attempt_ids.append(attempt_id)
+		errors.append("DUPLICATE_ATTEMPT_ID")
+	else:
+		seen_attempt_ids[attempt_id] = true
+
+	var outcome := str(attempt.get("outcome", ""))
+	var outcome_counts: Dictionary = accumulator.get("outcome_counts", {})
+	if outcome_counts.has(outcome) and bool(attempt.get("terminal", false)):
+		outcome_counts[outcome] = int(outcome_counts.get(outcome, 0)) + 1
+	if errors.is_empty():
+		if outcome == "VICTORY":
+			accumulator["valid_victory_count"] = int(accumulator.get("valid_victory_count", 0)) + 1
 		else:
-			seen_attempt_ids[attempt_id] = true
+			accumulator["valid_defeat_count"] = int(accumulator.get("valid_defeat_count", 0)) + 1
+	else:
+		accumulator["attempt_failure_count"] = int(accumulator.get("attempt_failure_count", 0)) + 1
+		var invalid_attempts: Array = accumulator.get("invalid_attempts", [])
+		invalid_attempts.append({"index": attempt_index, "attempt_id": attempt_id, "errors": errors})
 
-		var outcome := str(attempt.get("outcome", ""))
-		if outcome_counts.has(outcome) and bool(attempt.get("terminal", false)):
-			outcome_counts[outcome] += 1
-		if errors.is_empty():
-			if outcome == "VICTORY":
-				valid_victory_count += 1
-			else:
-				valid_defeat_count += 1
-		else:
-			attempt_failure_count += 1
-			invalid_attempts.append({"index": index, "attempt_id": attempt_id, "errors": errors})
+	var policy_distribution: Dictionary = accumulator.get("policy_distribution", {})
+	var policy_id := str(attempt.get("policy_id", ""))
+	if policy_distribution.has(policy_id):
+		policy_distribution[policy_id] = int(policy_distribution.get(policy_id, 0)) + 1
 
-		if gate_id.is_empty() or str(attempt.get("gate_id", "")) == gate_id:
-			_collect_attempt_coverage(attempt, observed)
+	if gate_id.is_empty() or str(attempt.get("gate_id", "")) == gate_id:
+		var observed: Dictionary = accumulator.get("observed", {})
+		_collect_attempt_coverage(attempt, observed)
 
+static func finish_accumulator(accumulator: Dictionary) -> Dictionary:
+	var gate_id := str(accumulator.get("gate_id", ""))
+	var profile_attempt_count := int(accumulator.get("profile_attempt_count", 0))
+	var profile_errors: Array[String] = accumulator.get("profile_errors", []).duplicate()
+	var required_characters: Array[String] = accumulator.get("required_characters", [])
+	var required_contracts: Array[String] = accumulator.get("required_contracts", [])
+	var required_policies: Array[String] = accumulator.get("required_policies", [])
+	var required_boundaries: Array[String] = accumulator.get("required_boundaries", [])
+	var required_rewards: Array[String] = accumulator.get("required_rewards", [])
+	var available_reward_paths: Array[String] = accumulator.get("available_reward_paths", [])
+	var not_yet_reward_paths: Array[String] = accumulator.get("not_yet_reward_paths", [])
+	var observed: Dictionary = accumulator.get("observed", {})
+	var attempts_received := int(accumulator.get("attempts_received", 0))
+	var seen_attempt_ids: Dictionary = accumulator.get("seen_attempt_ids", {})
+	var duplicate_attempt_ids := _strings(accumulator.get("duplicate_attempt_ids", []))
+	var invalid_attempts: Array = accumulator.get("invalid_attempts", []).duplicate()
+	var attempt_failure_count := int(accumulator.get("attempt_failure_count", 0))
+	var valid_victory_count := int(accumulator.get("valid_victory_count", 0))
+	var valid_defeat_count := int(accumulator.get("valid_defeat_count", 0))
+	var outcome_counts: Dictionary = accumulator.get("outcome_counts", {}).duplicate()
+	var policy_distribution: Dictionary = accumulator.get("policy_distribution", {}).duplicate()
 	duplicate_attempt_ids.sort()
-	var attempt_count_met := attempt_results.size() == REQUIRED_ATTEMPT_COUNT
+	var attempt_count_met := attempts_received == REQUIRED_ATTEMPT_COUNT
 	var profile_attempt_count_met := profile_attempt_count == REQUIRED_ATTEMPT_COUNT
-	var result_count_status := "EXACT" if attempt_count_met else "UNDER" if attempt_results.size() < REQUIRED_ATTEMPT_COUNT else "OVER"
+	var result_count_status := "EXACT" if attempt_count_met else "UNDER" if attempts_received < REQUIRED_ATTEMPT_COUNT else "OVER"
 	var actual_characters := _keys(observed["characters"])
 	var actual_contracts := _keys(observed["contracts"])
 	var actual_policies := _keys(observed["policies"])
@@ -120,19 +183,19 @@ static func aggregate(gate_profile: Dictionary, attempt_results: Array) -> Dicti
 	var act_two_pool_available := available_reward_paths.has(ACT_2_BOSS_THREE_CHOICE_PATH)
 
 	var not_yet_characters := _filter_observed(
-		_strings(gate_profile.get("not_yet_introduced_character_ids", [])) + _strings(gate_profile.get("missing_character_content_ids", [])),
+		accumulator.get("not_yet_characters", []),
 		actual_characters,
 	)
 	var not_yet_contracts := _filter_observed(
-		_strings(gate_profile.get("not_yet_introduced_contract_ids", [])) + _strings(gate_profile.get("missing_contract_content_ids", [])),
+		accumulator.get("not_yet_contracts", []),
 		actual_contracts,
 	)
 	var not_yet_boundaries := _filter_observed(
-		_strings(gate_profile.get("not_yet_introduced_act_boundaries", [])),
+		accumulator.get("not_yet_boundaries", []),
 		actual_boundaries,
 	)
 	var not_yet_rewards := not_yet_reward_paths.duplicate()
-	var unavailable_content_ids := _strings(gate_profile.get("not_yet_introduced_content_ids", []))
+	var unavailable_content_ids: Array[String] = accumulator.get("not_yet_content_ids", []).duplicate()
 	for observed_unavailable_id in _keys(observed["unavailable_content_ids"]):
 		_append_unique(unavailable_content_ids, observed_unavailable_id)
 	if not act_two_pool_available and not_yet_reward_paths.has(ACT_2_BOSS_THREE_CHOICE_PATH):
@@ -166,7 +229,7 @@ static func aggregate(gate_profile: Dictionary, attempt_results: Array) -> Dicti
 		"act_boundaries": not_yet_boundaries,
 		"reward_paths": not_yet_rewards,
 		"content_ids": unavailable_content_ids,
-		"other": _strings(gate_profile.get("not_yet_introduced_requirement_ids", [])),
+		"other": accumulator.get("not_yet_requirement_ids", []).duplicate(),
 	}
 	var attempt_integrity_valid := invalid_attempts.is_empty() and duplicate_attempt_ids.is_empty()
 	var gate_pass := (
@@ -192,7 +255,7 @@ static func aggregate(gate_profile: Dictionary, attempt_results: Array) -> Dicti
 		"report_valid": true,
 		"required_attempt_count": REQUIRED_ATTEMPT_COUNT,
 		"profile_attempt_count": profile_attempt_count,
-		"attempts_received": attempt_results.size(),
+		"attempts_received": attempts_received,
 		"profile_attempt_count_met": profile_attempt_count_met,
 		"attempt_count_met": attempt_count_met,
 		"attempt_count_status": result_count_status,
@@ -205,7 +268,7 @@ static func aggregate(gate_profile: Dictionary, attempt_results: Array) -> Dicti
 		"valid_victory_count": valid_victory_count,
 		"valid_defeat_count": valid_defeat_count,
 		"terminal_outcome_counts": outcome_counts,
-		"policy_distribution": _policy_distribution(attempt_results),
+		"policy_distribution": policy_distribution,
 		"coverage": coverage,
 		"coverage_complete": coverage_complete,
 		"unavailable_content_ids": unavailable_content_ids,

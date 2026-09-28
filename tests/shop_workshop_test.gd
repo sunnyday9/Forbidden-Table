@@ -13,6 +13,7 @@ const ShopOffer = preload("res://src/domain/run/shop_offer.gd")
 const ShopState = preload("res://src/domain/run/shop_state.gd")
 const TechniqueDefinition = preload("res://src/content/definitions/technique_definition.gd")
 const TileDefinition = preload("res://src/content/definitions/tile_definition.gd")
+const RunStartingPoolFixture = preload("res://tests/fixtures/run_character_starting_pool_fixture.gd")
 const TileModifierDefinition = preload("res://src/content/definitions/tile_modifier_definition.gd")
 const BuyShopOfferCommand = preload("res://src/domain/commands/buy_shop_offer_command.gd")
 const ChooseCharacterCommand = preload("res://src/domain/commands/choose_character_command.gd")
@@ -324,6 +325,7 @@ func _workshop_domain(run_id: String, seed: int, tile_count: int) -> RunDomain:
 	domain.execute(ChooseContractCommand.new("%s.contract" % run_id, "base.contract.pressure"))
 	domain.execute(SelectMapNodeCommand.new("%s.right" % run_id, RIGHT))
 	domain.execute(SelectMapNodeCommand.new("%s.workshop" % run_id, WORKSHOP))
+	domain.state.tile_pool.tile_instances.clear()
 	for index in tile_count:
 		domain.state.tile_pool.add_tile_instance(RunTileInstanceRecord.new(
 			"%s.tile.%d" % [run_id, index + 1],
@@ -343,6 +345,7 @@ func _registry() -> ContentRegistry:
 		TileDefinition.new("base.tile.dots.1", "dots", 1),
 	]:
 		registry.register(tile)
+	RunStartingPoolFixture.register_required_tiles(registry)
 	for relic_id in ["base.relic.open_hand", "base.relic.sequence_lens"]:
 		registry.register(RelicDefinition.new(relic_id))
 	registry.register(TechniqueDefinition.new("base.technique.draw_surge", TechniqueDefinition.ACTIVE, 1))
@@ -353,7 +356,7 @@ func _registry() -> ContentRegistry:
 	registry.register(ContentDefinition.new("base.passive.sequence"))
 	registry.register(CharacterDefinition.new(
 		"base.character.sequence",
-		["base.tile.characters.1", "base.tile.characters.2"],
+		RunStartingPoolFixture.sequence_character_bias(),
 		"base.relic.open_hand",
 		"base.technique.core.sequence_line",
 		"base.passive.sequence",

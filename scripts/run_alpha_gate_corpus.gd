@@ -6,10 +6,12 @@ const AlphaAttemptComparatorScript = preload("res://src/infrastructure/simulatio
 const ResumeVerifierScript = preload("res://src/infrastructure/simulation/simulation_corpus_resume_verifier.gd")
 const SimulationGateRunnerScript = preload("res://src/infrastructure/simulation/simulation_gate_runner.gd")
 const AlphaSimulationStartingPoolFixtureScript = preload("res://src/infrastructure/simulation/alpha_simulation_starting_pool_fixture.gd")
+const AlphaScaleCatalogScript = preload("res://src/content/catalogs/alpha_scale_catalog.gd")
 const Phase2CatalogScript = preload("res://src/content/catalogs/phase_2_catalog.gd")
 
 const REPORT_SCHEMA := "alpha.gate-corpus-jsonl.v2"
 const BASELINE_CONTENT_VERSION := "content.slice.v2"
+const SCALE_CONTENT_VERSION := "content.alpha.scale.v1"
 const BASELINE_SEED_START := 57000
 const COMMAND_LIMIT := 1024
 const DEFAULT_GATE_ID := "hardening"
@@ -68,7 +70,7 @@ func _initialize() -> void:
 	var gate_profile: Dictionary = gate_profiles.get(gate_id, {})
 	var cases: Array = gate_profile.get("cases", [])
 	if cases.size() != SimulationManifestScript.RUNS_REQUIRED_PER_GATE:
-		_fail("The baseline manifest did not produce exactly 1,000 cases.", 2)
+		_fail("The selected gate manifest did not produce exactly 1,000 cases.", 2)
 		return
 	if not resume_path.is_empty():
 		var resume_header := _read_resume_header(resume_path, gate_id, str(manifest.manifest_hash()), cases.size())
@@ -79,6 +81,9 @@ func _initialize() -> void:
 	var smoke_mode: bool = bool(options.smoke)
 	var cases_to_run := 1 if smoke_mode else cases.size()
 	var manifest_hash: String = str(manifest.manifest_hash())
+	var evidence_class := "SMOKE_NON_GATE_EVIDENCE"
+	if not smoke_mode:
+		evidence_class = "FULL_SCALE_ROSTER_SEEDED_CORPUS" if gate_id in ["scale", "exit"] else "FULL_BASELINE_GATE_CORPUS"
 	var report_file := FileAccess.open(output_path, FileAccess.WRITE)
 	if report_file == null:
 		_fail("Could not open the explicit output path %s: %s" % [output_path, error_string(FileAccess.get_open_error())], 2)
@@ -89,7 +94,7 @@ func _initialize() -> void:
 		"record_format": "JSON Lines; each case includes both attempts and a final summary record marks completion.",
 		"run_state": "IN_PROGRESS",
 		"report_scope": "SEEDED_SIMULATION_SUBGATE_ONLY",
-		"evidence_class": "SMOKE_NON_GATE_EVIDENCE" if smoke_mode else "FULL_BASELINE_GATE_CORPUS",
+		"evidence_class": evidence_class,
 		"gate_id": gate_id,
 		"gate_evidence_eligible": false,
 		"overall_readiness_or_hardening_decision": "NOT_EVALUATED_BY_THIS_CORPUS",
@@ -109,7 +114,7 @@ func _initialize() -> void:
 		_fail("Could not write the corpus header to %s: %s" % [output_path, error_string(write_error)], 2)
 		return
 
-	var aggregate_attempts: Array[Dictionary] = []
+	var gate_accumulator: Dictionary = SimulationGateRunnerScript.create_accumulator(gate_profile)
 	var repeat_match_count := 0
 	var repeat_divergences: Array[Dictionary] = []
 	var resumed_case_count := 0
@@ -155,7 +160,6 @@ func _initialize() -> void:
 				return
 			var attempt: Dictionary = source_record.get("attempt", {})
 			var comparison: Dictionary = source_record.get("repeat_comparison", {})
-			aggregate_attempts.append(attempt)
 			if bool(comparison.get("matches", false)):
 				repeat_match_count += 1
 			else:
@@ -169,6 +173,9 @@ func _initialize() -> void:
 				report_file.close()
 				_fail("Could not copy a verified resume case into %s." % output_path, 2)
 				return
+			SimulationGateRunnerScript.add_attempt(gate_accumulator, attempt, resumed_case_count)
+			attempt.clear()
+			source_record.clear()
 			resumed_case_count += 1
 		resume_file.close()
 		print("Validated and preserved %d completed cases from the interrupted corpus." % resumed_case_count)
@@ -193,7 +200,6 @@ func _initialize() -> void:
 				"attempt_id": str(attempt_case.get("attempt_id", "")),
 				"differences": comparison.get("differences", []).duplicate(),
 			})
-		aggregate_attempts.append(attempt)
 		var case_record := {
 			"record_type": "case",
 			"case_number": index + 1,
@@ -208,10 +214,14 @@ func _initialize() -> void:
 			report_file.close()
 			_fail("Could not write corpus case %d to %s: %s" % [index + 1, output_path, error_string(write_error)], 2)
 			return
+		SimulationGateRunnerScript.add_attempt(gate_accumulator, attempt, index)
+		case_record.clear()
+		attempt.clear()
+		repeated_attempt.clear()
 		if not smoke_mode and (index + 1) % 100 == 0:
 			print("Executed and repeated %d / %d manifest cases." % [index + 1, cases_to_run])
 
-	var gate_aggregate: Dictionary = SimulationGateRunnerScript.aggregate(gate_profile, aggregate_attempts)
+	var gate_aggregate: Dictionary = SimulationGateRunnerScript.finish_accumulator(gate_accumulator)
 	var repeat_checks_pass := repeat_match_count == cases_to_run and repeat_divergences.is_empty()
 	var simulation_gate_pass := (
 		not smoke_mode
@@ -230,7 +240,7 @@ func _initialize() -> void:
 		"schema": REPORT_SCHEMA,
 		"run_state": "COMPLETE",
 		"report_scope": "SEEDED_SIMULATION_SUBGATE_ONLY",
-		"evidence_class": "SMOKE_NON_GATE_EVIDENCE" if smoke_mode else "FULL_BASELINE_GATE_CORPUS",
+		"evidence_class": evidence_class,
 		"gate_id": gate_id,
 		"simulation_gate_status": simulation_gate_status,
 		"simulation_gate_pass": simulation_gate_pass,
@@ -307,8 +317,8 @@ func _parse_arguments(arguments: Array[String]) -> Dictionary:
 		return {"error": "An explicit output file is required. Use --output /absolute/path/report.jsonl."}
 	if not bool(result.mode_selected):
 		return {"error": "Choose --smoke for one case or --full for the 1,000-case corpus."}
-	if str(result.gate_id) not in ["readiness", "hardening"]:
-		return {"error": "--gate must be readiness or hardening."}
+	if str(result.gate_id) not in SimulationManifestScript.GATE_ORDER:
+		return {"error": "--gate must name a configured SimulationManifest gate."}
 	return result
 
 func _read_resume_header(path: String, gate_id: String, manifest_hash: String, expected_case_count: int) -> Dictionary:
@@ -347,20 +357,24 @@ func _build_manifest(gate_id: String):
 	if Phase2CatalogScript.CHARACTER_IDS.size() != 2 or Phase2CatalogScript.CONTRACT_IDS.size() != 3:
 		_fail("The current Phase 2 catalog is not the required 2-Character/3-Contract baseline.", 2)
 		return null
+	var scale_roster_gate := gate_id in ["scale", "exit"]
+	var available_characters: Array = AlphaScaleCatalogScript.all_character_ids() if scale_roster_gate else Phase2CatalogScript.CHARACTER_IDS
+	var available_contracts: Array = AlphaScaleCatalogScript.all_contract_ids() if scale_roster_gate else Phase2CatalogScript.CONTRACT_IDS
+	var content_version := SCALE_CONTENT_VERSION if scale_roster_gate else BASELINE_CONTENT_VERSION
 	var config := {
 		"schema_version": SimulationManifestScript.SCHEMA_VERSION,
-		"content_version": BASELINE_CONTENT_VERSION,
+		"content_version": content_version,
 		"starting_pool_fixture_id": AlphaSimulationStartingPoolFixtureScript.FIXTURE_ID,
 		"gate_profiles": [{
 			"gate_id": gate_id,
 			"attempt_count": SimulationManifestScript.RUNS_REQUIRED_PER_GATE,
 			"seed_start": BASELINE_SEED_START,
 			"policy_ids": BASELINE_POLICIES,
-			"character_ids": Phase2CatalogScript.CHARACTER_IDS,
-			"contract_ids": Phase2CatalogScript.CONTRACT_IDS,
+			"character_ids": available_characters,
+			"contract_ids": available_contracts,
 			"route_ids": BASELINE_ROUTES,
-			"required_character_ids": Phase2CatalogScript.CHARACTER_IDS,
-			"required_contract_ids": Phase2CatalogScript.CONTRACT_IDS,
+			"required_character_ids": available_characters,
+			"required_contract_ids": available_contracts,
 			"required_policy_ids": BASELINE_POLICIES,
 			"required_act_boundaries": REQUIRED_ACT_BOUNDARIES,
 			"required_reward_paths": REQUIRED_REWARD_PATHS,
@@ -369,13 +383,9 @@ func _build_manifest(gate_id: String):
 			"not_yet_introduced_content_ids": [],
 		}],
 	}
-	var manifest = SimulationManifestScript.new(
-		config,
-		Phase2CatalogScript.CHARACTER_IDS,
-		Phase2CatalogScript.CONTRACT_IDS,
-	)
+	var manifest = SimulationManifestScript.new(config, available_characters, available_contracts)
 	if not manifest.is_valid():
-		_fail("The baseline manifest is invalid: %s" % ", ".join(manifest.errors()), 2)
+		_fail("The selected gate manifest is invalid: %s" % ", ".join(manifest.errors()), 2)
 		return null
 	return manifest
 

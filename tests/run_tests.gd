@@ -40,8 +40,10 @@ const AlphaSimulationTest = preload("res://tests/alpha_simulation_test.gd")
 const AlphaSimulationCoverageTest = preload("res://tests/alpha_simulation_coverage_test.gd")
 const AlphaFixedRunBenchmarkTest = preload("res://tests/alpha_fixed_run_benchmark_test.gd")
 const AlphaGateCorpusResumeTest = preload("res://tests/alpha_gate_corpus_resume_test.gd")
+const AlphaScaleContentTest = preload("res://tests/alpha_scale_content_test.gd")
 const MetaProgressTest = preload("res://tests/meta_progress_test.gd")
 const RunSceneTest = preload("res://tests/run_scene_test.gd")
+const UseTechniqueTest = preload("res://tests/use_technique_test.gd")
 const CharacterPassiveTest = preload("res://tests/character_passive_test.gd")
 const RunSummaryTest = preload("res://tests/run_summary_test.gd")
 
@@ -91,14 +93,16 @@ func _init() -> void:
 	var alpha_fixed_benchmark_only := "--alpha-fixed-run-benchmark" in test_arguments
 	var alpha_gate_corpus_resume_only := "--alpha-gate-corpus-resume" in test_arguments
 	var run_scene_only := "--run-scene" in test_arguments
+	var alpha_scale_only := "--alpha-scale" in test_arguments
 	var meta_progress_only := "--meta-progress" in test_arguments
+	var use_technique_only := "--use-technique" in test_arguments
 	var character_passive_only := "--character-passive" in test_arguments
 	var run_summary_only := "--run-summary" in test_arguments
 	var focused_test_requested := (
 		content_registry_only or rng_only or tile_zones_only or draw_actions_only or patterns_only
 		or complete_hands_only or settlements_only or scores_only or combat_conversion_only
 		or settlement_turn_only or combat_state_only or battle_scene_only or stage0_exit_review_only
-		or domain_commands_only or resolution_queue_only or effects_only or lifecycle_only or reserve_integrity_only or complete_hand_settlement_only or yaku_progress_only or draw_resolver_only or intent_graph_only or replay_only or run_replay_only or phase_2_foundations_only or run_domain_only or map_only or battle_integration_only or boss_rule_breaker_reward_only or elite_reward_only or reward_economy_only or shop_workshop_only or events_only or contamination_only or content_catalog_only or persistence_only or presentation_only or onboarding_only or stage2_exit_review_only or alpha_simulation_only or alpha_fixed_benchmark_only or alpha_gate_corpus_resume_only or run_scene_only or meta_progress_only or character_passive_only or run_summary_only
+		or domain_commands_only or resolution_queue_only or effects_only or lifecycle_only or reserve_integrity_only or complete_hand_settlement_only or yaku_progress_only or draw_resolver_only or intent_graph_only or replay_only or run_replay_only or phase_2_foundations_only or run_domain_only or map_only or battle_integration_only or boss_rule_breaker_reward_only or elite_reward_only or reward_economy_only or shop_workshop_only or events_only or contamination_only or content_catalog_only or persistence_only or presentation_only or onboarding_only or stage2_exit_review_only or alpha_simulation_only or alpha_fixed_benchmark_only or alpha_gate_corpus_resume_only or run_scene_only or alpha_scale_only or meta_progress_only or use_technique_only or character_passive_only or run_summary_only
 	)
 	var failures: Array[String] = []
 	if not focused_test_requested:
@@ -186,8 +190,12 @@ func _init() -> void:
 		failures.append_array(AlphaGateCorpusResumeTest.new().run())
 	if run_scene_only:
 		failures.append_array(RunSceneTest.new().run())
+	if alpha_scale_only:
+		failures.append_array(AlphaScaleContentTest.new().run())
 	if meta_progress_only:
 		failures.append_array(MetaProgressTest.new().run())
+	if use_technique_only:
+		failures.append_array(UseTechniqueTest.new().run())
 	if character_passive_only:
 		failures.append_array(CharacterPassiveTest.new().run())
 	if run_summary_only:
@@ -271,8 +279,12 @@ func _init() -> void:
 			print("PASS: Contamination tests")
 		elif content_catalog_only:
 			print("PASS: lower-bound content catalog tests")
+		elif alpha_scale_only:
+			print("PASS: Alpha scale content tests")
 		elif meta_progress_only:
 			print("PASS: meta progression tests")
+		elif use_technique_only:
+			print("PASS: Use Technique tests")
 		elif character_passive_only:
 			print("PASS: Character passive tests")
 		elif run_summary_only:
@@ -293,6 +305,8 @@ func _init() -> void:
 			print("PASS: Alpha corpus resume integrity tests")
 		elif run_scene_only:
 			print("PASS: playable Run scene tests")
+		elif boss_rule_breaker_reward_only:
+			print("PASS: Boss Rule Breaker reward tests")
 		else:
 			print("PASS: full domain, presentation, and Intent Graph test suite")
 		quit(0)

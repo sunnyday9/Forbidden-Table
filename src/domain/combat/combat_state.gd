@@ -49,6 +49,7 @@ var contamination_service
 var battle_end_cleanup_done: bool
 
 var _next_sequence_index: int
+var _include_next_effect_sequence_index := true
 var _queue_active: bool
 
 func _init(
@@ -193,7 +194,7 @@ func public_battle_state() -> Dictionary:
 	}
 
 func to_dictionary() -> Dictionary:
-	return {
+	var result := {
 		"enemy_hp": enemy_hp,
 		"enemy_max_hp": enemy_max_hp,
 		"pressure": pressure,
@@ -228,6 +229,9 @@ func to_dictionary() -> Dictionary:
 		"battle_end_cleanup_done": battle_end_cleanup_done,
 		"contamination": _contamination_snapshot(),
 	}
+	if _include_next_effect_sequence_index or _next_sequence_index > 0:
+		result["next_effect_sequence_index"] = _next_sequence_index
+	return result
 
 func set_contamination_service(service) -> void:
 	contamination_service = service

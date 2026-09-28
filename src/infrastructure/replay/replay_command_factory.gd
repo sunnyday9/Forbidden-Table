@@ -22,6 +22,7 @@ const ExitShopCommandScript = preload("res://src/domain/commands/exit_shop_comma
 const EnterWorkshopCommandScript = preload("res://src/domain/commands/enter_workshop_command.gd")
 const ExitWorkshopCommandScript = preload("res://src/domain/commands/exit_workshop_command.gd")
 const AcknowledgeRunSummaryCommandScript = preload("res://src/domain/commands/acknowledge_run_summary_command.gd")
+const UseTechniqueCommandScript = preload("res://src/domain/commands/use_technique_command.gd")
 
 static func from_record(record):
 	var payload: Dictionary = record.payload
@@ -55,6 +56,14 @@ static func from_record(record):
 				str(payload.get("instance_id", "")),
 				record.actor_id,
 				record.target_id,
+				record.preview,
+			)
+		"UseTechnique":
+			return UseTechniqueCommandScript.new(
+				record.command_id,
+				str(payload.get("technique_id", "")),
+				str(payload.get("effect_target_id", record.target_id)),
+				record.actor_id,
 				record.preview,
 			)
 		"SwapReserveTile":

@@ -9,6 +9,7 @@ const ChooseEventOptionCommand = preload("res://src/domain/commands/choose_event
 const ContentDefinition = preload("res://src/content/definitions/content_definition.gd")
 const ContentRegistry = preload("res://src/content/registry/content_registry.gd")
 const ContractDefinition = preload("res://src/content/definitions/contract_definition.gd")
+const AlphaActTwoCatalog = preload("res://src/content/catalogs/alpha_act_two_catalog.gd")
 const DomainEvent = preload("res://src/domain/events/domain_event.gd")
 const DurationSpec = preload("res://src/domain/effects/duration_spec.gd")
 const Effect = preload("res://src/domain/effects/effect.gd")
@@ -17,11 +18,17 @@ const EventState = preload("res://src/domain/run/event_state.gd")
 const EnterEventCommand = preload("res://src/domain/commands/enter_event_command.gd")
 const ModifyRunCurrencyOperation = preload("res://src/domain/effects/operations/modify_run_currency_operation.gd")
 const RunDomain = preload("res://src/domain/run/run_domain.gd")
+const MiniActMapCatalog = preload("res://src/content/catalogs/mini_act_map_catalog.gd")
 const RunEconomy = preload("res://src/domain/run/run_economy.gd")
 const RunPhase = preload("res://src/domain/run/run_phase.gd")
 const SelectMapNodeCommand = preload("res://src/domain/commands/select_map_node_command.gd")
 const StackPolicy = preload("res://src/domain/effects/stack_policy.gd")
 const TileDefinition = preload("res://src/content/definitions/tile_definition.gd")
+const RunStartingPoolFixture = preload("res://tests/fixtures/run_character_starting_pool_fixture.gd")
+const ReplayRecord = preload("res://src/infrastructure/replay/replay_record.gd")
+const ReplayVerifier = preload("res://src/infrastructure/replay/replay_verifier.gd")
+const SaveCoordinator = preload("res://src/infrastructure/persistence/save_coordinator.gd")
+const SaveMapper = preload("res://src/infrastructure/persistence/save_mapper.gd")
 
 const EVENT_NODE := "base.map_node.event.left"
 
@@ -32,6 +39,7 @@ func run() -> Array[String]:
 	test_event_alternatives_are_deterministic_and_stream_isolated(failures)
 	test_run_scoped_contract_modifier_cleans_up_without_leaking(failures)
 	test_phase_2_event_identity_contracts_are_explicit(failures)
+	test_act_two_event_choices_preserve_state_save_and_replay(failures)
 	return failures
 
 func test_event_entry_choice_resolution_and_exit_are_explicit(failures: Array[String]) -> void:
@@ -156,6 +164,118 @@ func test_phase_2_event_identity_contracts_are_explicit(failures: Array[String])
 		assert_true(bool(contract.get("systemic_trade", false)), "each Event content contract declares a systemic trade", failures)
 		assert_true(not str(contract.get("required_behavior", "")).is_empty(), "each Event content contract declares its required systemic behavior", failures)
 
+func test_act_two_event_choices_preserve_state_save_and_replay(failures: Array[String]) -> void:
+	var cases := [
+		{"event_id": "alpha.event.act_two.tile_surgery", "node_id": "base.map_node.act_two.event.left", "option_id": "temper"},
+		{"event_id": "alpha.event.act_two.risk_bargain", "node_id": "base.map_node.act_two.event.left", "option_id": "accept_wager"},
+		{"event_id": "alpha.event.act_two.gold_exchange", "node_id": "base.map_node.act_two.event.left", "option_id": "exchange"},
+		{"event_id": "alpha.event.act_two.map_reveal", "node_id": "base.map_node.act_two.event.right", "option_id": "reveal_boss"},
+		{"event_id": "alpha.event.act_two.contract_clause", "node_id": "base.map_node.act_two.event.right", "option_id": "carry_clause"},
+		{"event_id": "alpha.event.act_two.rule_memory", "node_id": "base.map_node.act_two.event.right", "option_id": "remember"},
+	]
+	for index in cases.size():
+		var test_case: Dictionary = cases[index]
+		var run_id := "event.act-two.%d" % index
+		var domain: RunDomain = _act_two_event_domain(run_id, 3310 + index, str(test_case["event_id"]), str(test_case["node_id"]))
+		if domain == null:
+			assert_true(false, "%s prepares on the Act 2 map at a stable Event boundary" % test_case["event_id"], failures)
+			continue
+		var stable_save = SaveCoordinator.new().save(domain)
+		assert_true(stable_save.accepted, "%s supports a stable Save before choice" % test_case["event_id"], failures)
+		if not stable_save.accepted:
+			continue
+		var resumed = SaveMapper.load_into_domain(stable_save.snapshot.to_dictionary(), domain.content_registry)
+		assert_true(resumed.accepted, "%s resumes through the normal SaveMapper pipeline" % test_case["event_id"], failures)
+		if not resumed.accepted:
+			continue
+		var restored_choice = resumed.domain.state.event_state.choice_by_id(str(test_case["option_id"]))
+		var restored_effects: Array = restored_choice.get("effects", []) if restored_choice is Dictionary else []
+		if str(test_case["event_id"]) != "alpha.event.act_two.map_reveal" and not restored_effects.is_empty():
+			assert_true(restored_effects[0] is Effect, "%s restores authored typed Effects after Save/Resume" % test_case["event_id"], failures)
+
+		var before_invalid: Dictionary = domain.checkpoint()
+		var rng_before_invalid: Dictionary = domain.rng_snapshot()
+		var invalid = domain.execute(ChooseEventOptionCommand.new(
+			"%s.invalid" % run_id,
+			"missing.option",
+			str(test_case["event_id"]),
+			domain.state.event_state.entry_id,
+		))
+		assert_true(not invalid.accepted and domain.checkpoint() == before_invalid, "%s rejects invalid choices without changing RunState" % test_case["event_id"], failures)
+		assert_true(domain.rng_snapshot() == rng_before_invalid, "%s rejects invalid choices without advancing RNG" % test_case["event_id"], failures)
+
+		_reset_replay_at_current_state(domain)
+		var replay_snapshot: Dictionary = stable_save.snapshot.to_dictionary()
+		var choice_command := ChooseEventOptionCommand.new(
+			"%s.choose" % run_id,
+			str(test_case["option_id"]),
+			str(test_case["event_id"]),
+			domain.state.event_state.entry_id,
+		)
+		var result = domain.execute(choice_command)
+		var resumed_result = resumed.domain.execute(ChooseEventOptionCommand.new(
+			"%s.choose" % run_id,
+			str(test_case["option_id"]),
+			str(test_case["event_id"]),
+			resumed.domain.state.event_state.entry_id,
+		))
+		assert_true(result.accepted, "%s applies its choice (%s: %s)" % [test_case["event_id"], result.validation.code, result.validation.message], failures)
+		assert_true(resumed_result.accepted, "%s applies after Save/Resume (%s: %s)" % [test_case["event_id"], resumed_result.validation.code, resumed_result.validation.message], failures)
+		assert_true(domain.checkpoint().state_hash == resumed.domain.checkpoint().state_hash, "%s produces the same state after Save/Resume" % test_case["event_id"], failures)
+		assert_true(domain.rng_snapshot() == resumed.domain.rng_snapshot(), "%s preserves the same RNG after Save/Resume" % test_case["event_id"], failures)
+		_assert_act_two_event_effect(domain, str(test_case["event_id"]), failures)
+		var replay_factory: Callable = func(seed: int, content_version: String):
+			if seed != 3310 + index or content_version != domain.state.content_version:
+				return null
+			var loaded = SaveMapper.load_into_domain(replay_snapshot, domain.content_registry)
+			return loaded.domain if loaded.accepted else null
+		var replay_report = ReplayVerifier.verify(domain.replay_record, replay_factory, domain.state.content_version)
+		assert_true(replay_report.is_match(), "%s choice replays from the stable Event boundary (%s)" % [test_case["event_id"], replay_report.reason], failures)
+
+func _act_two_event_domain(run_id: String, seed: int, event_id: String, node_id: String):
+	var registry = _registry()
+	var registration = AlphaActTwoCatalog.register_all(registry)
+	if not registration.is_valid():
+		return null
+	var domain: RunDomain = RunDomain.new_alpha_run(run_id, seed, registry)
+	domain.execute(ChooseCharacterCommand.new("%s.character" % run_id, "base.character.sequence"))
+	domain.execute(ChooseContractCommand.new("%s.contract" % run_id, "base.contract.pressure"))
+	domain.state.gold = 5
+	domain.state.refinement_tokens = 2
+	domain.state.act_index = 2
+	domain.map_definition = MiniActMapCatalog.act_two_definition()
+	domain.state.map_state.initialize(domain.map_definition, domain.rng_streams.map)
+	var branch_node := "base.map_node.act_two.normal.left" if node_id == "base.map_node.act_two.event.left" else "base.map_node.act_two.normal.right"
+	if not domain.state.map_state.select_node(branch_node, domain.map_definition):
+		return null
+	if not domain.state.map_state.select_node(node_id, domain.map_definition):
+		return null
+	domain.state.map_state.payload_ids[node_id] = event_id
+	var definition = registry.resolve(event_id)
+	if not domain.state.event_state.begin(node_id, "%s.entry" % run_id, definition, domain.rng_streams.event.snapshot()):
+		return null
+	domain.state.phase = RunPhase.EVENT
+	return domain
+
+func _assert_act_two_event_effect(domain: RunDomain, event_id: String, failures: Array[String]) -> void:
+	match event_id:
+		"alpha.event.act_two.tile_surgery":
+			assert_true(domain.state.gold == 9 and domain.state.refinement_tokens == 1, "Tile Surgery trades one Refinement Token for four Gold", failures)
+		"alpha.event.act_two.risk_bargain":
+			assert_true(domain.state.gold == 2 and not domain.state.active_effects.is_empty(), "Risk Bargain charges Gold and installs its Run modifier", failures)
+		"alpha.event.act_two.gold_exchange":
+			assert_true(domain.state.gold == 3 and domain.state.refinement_tokens == 3, "Gold Exchange converts two Gold into a Refinement Token", failures)
+		"alpha.event.act_two.map_reveal":
+			assert_true(domain.state.map_state.knowledge_state["base.map_node.act_two.boss"] == "EXACT", "Map Reveal exposes the Act 2 Boss node", failures)
+		"alpha.event.act_two.contract_clause":
+			assert_true(not domain.state.active_effects.is_empty(), "Contract Clause installs a Run-scoped modifier", failures)
+		"alpha.event.act_two.rule_memory":
+			assert_true(domain.state.refinement_tokens == 3, "Rule Memory records its reward through the Run's existing resource model", failures)
+
+func _reset_replay_at_current_state(domain: RunDomain) -> void:
+	domain.replay_record = ReplayRecord.new(domain.state.seed, domain.state.content_version, domain.state.run_id)
+	domain.replay_record.record_initial_checkpoint(domain.checkpoint(), domain.rng_snapshot(), domain.state.terminal_summary.outcome)
+
 func _event_domain(run_id: String, seed: int) -> RunDomain:
 	var domain := RunDomain.new(run_id, seed, _registry())
 	domain.execute(ChooseCharacterCommand.new("%s.character" % run_id, "base.character.sequence"))
@@ -173,10 +293,11 @@ func _prepare_event_node(domain: RunDomain, command_prefix: String):
 func _registry() -> ContentRegistry:
 	var registry := ContentRegistry.new()
 	registry.register(TileDefinition.new("base.tile.characters.1", "characters", 1))
+	RunStartingPoolFixture.register_required_tiles(registry)
 	registry.register(ContentDefinition.new("base.relic.open_hand"))
 	registry.register(ContentDefinition.new("base.technique.core.sequence_line"))
 	registry.register(ContentDefinition.new("base.passive.sequence"))
-	registry.register(CharacterDefinition.new("base.character.sequence", ["base.tile.characters.1"], "base.relic.open_hand", "base.technique.core.sequence_line", "base.passive.sequence"))
+	registry.register(CharacterDefinition.new("base.character.sequence", RunStartingPoolFixture.sequence_character_bias(), "base.relic.open_hand", "base.technique.core.sequence_line", "base.passive.sequence"))
 	registry.register(ContractDefinition.new("base.contract.pressure", ContractDefinition.PRESSURE, {"pressure": 1}, {"draw_actions": 1}))
 	registry.register(EventDefinition.new("base.event.risk_bargain", [
 		{

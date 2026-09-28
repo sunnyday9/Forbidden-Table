@@ -22,6 +22,7 @@ const ShopStateScript = preload("res://src/domain/run/shop_state.gd")
 const ShopOfferScript = preload("res://src/domain/run/shop_offer.gd")
 const WorkshopStateScript = preload("res://src/domain/run/workshop_state.gd")
 const EventStateScript = preload("res://src/domain/run/event_state.gd")
+const EventDefinitionScript = preload("res://src/content/definitions/event_definition.gd")
 const RewardDraftScript = preload("res://src/domain/run/reward_draft.gd")
 const RewardOptionScript = preload("res://src/domain/run/reward_option.gd")
 const ActiveEffectInstanceScript = preload("res://src/domain/effects/active_effect_instance.gd")
@@ -77,6 +78,13 @@ static func _load_into_domain(serialized, content_registry, allow_explicit_conte
 	domain.map_definition = MiniActMapCatalogScript.definition_for_act(state.act_index)
 	if domain.map_definition == null:
 		return _reject("INVALID_ACT_INDEX")
+	if state.event_state.active:
+		var event_node = domain.map_definition.node_definition(state.event_state.node_id)
+		var event_definition = content_registry.resolve(state.event_state.event_id) if content_registry != null else null
+		if state.phase != RunPhaseScript.EVENT or state.map_state.current_node_id != state.event_state.node_id or event_node == null or event_node.node_kind != "EVENT" or domain._event_id_for_node(state.event_state.node_id) != state.event_state.event_id:
+			return _reject("INVALID_EVENT_STATE")
+		if not event_definition is EventDefinitionScript or not state.event_state.restore_authored_choices(event_definition):
+			return _reject("INVALID_EVENT_STATE")
 	if state.phase == RunPhaseScript.BATTLE:
 		var battle_reconstruction := _reconstruct_battle(domain)
 		if not battle_reconstruction.accepted:

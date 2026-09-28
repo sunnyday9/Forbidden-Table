@@ -19,6 +19,7 @@ const DurationSpecScript = preload("res://src/domain/effects/duration_spec.gd")
 const StackPolicyScript = preload("res://src/domain/effects/stack_policy.gd")
 const SettlementCapacityScript = preload("res://src/domain/mahjong/settlement/settlement_capacity.gd")
 const EffectContextScript = preload("res://src/domain/effects/effect_context.gd")
+const TechniqueDefinitionScript = preload("res://src/content/definitions/technique_definition.gd")
 const CharacterPassiveDefinitionScript = preload("res://src/content/definitions/character_passive_definition.gd")
 
 var zones
@@ -45,6 +46,7 @@ var encounter_definition
 var enemy_definition
 var enemy_definitions: Array
 var context
+var setup_events: Array = []
 var contamination_service
 var _battle_end_cleaned := false
 
@@ -90,6 +92,7 @@ func _init(
 	enemy_definition = null
 	enemy_definitions = []
 	context = null
+	setup_events = []
 	recovery_state = RecoveryStateScript.new(domain_normal_hand_baseline, domain_recovery_baseline)
 	_complete_hand_conversion_profile = _build_complete_hand_conversion_profile()
 	if reserve_service == null and tile_actions != null:
@@ -155,12 +158,82 @@ func validate_draw() -> RefCounted:
 		return CommandValidationScript.new(false, "DRAW_WALL_NOT_READY", "The Draw Wall is not ready.")
 	return CommandValidationScript.new(true)
 
+func validate_use_technique(technique_id: String, effect_target_id: String = "") -> RefCounted:
+	if combat_state == null or not combat_state.is_active():
+		return CommandValidationScript.new(false, "BATTLE_TERMINAL", "Techniques require an active Battle.")
+	if combat_state.is_queue_active():
+		return CommandValidationScript.new(false, "RESOLUTION_ACTIVE", "Techniques cannot be used during an active resolution queue.")
+	var definition = _technique_definition(technique_id)
+	if definition == null:
+		return CommandValidationScript.new(false, "INVALID_TECHNIQUE_ID", "The selected Technique is not registered.")
+	if not _owns_technique(technique_id, definition.technique_kind):
+		return CommandValidationScript.new(false, "TECHNIQUE_NOT_OWNED", "The Run does not own this Technique.")
+	if definition.technique_kind == TechniqueDefinitionScript.PASSIVE:
+		return CommandValidationScript.new(false, "PASSIVE_TECHNIQUE_AUTOMATIC", "Passive Techniques resolve when a Battle starts.")
+	if definition.technique_kind == TechniqueDefinitionScript.SETTLEMENT:
+		if settlement_window == null or not settlement_window.is_open() or not settlement_window.has_capacity():
+			return CommandValidationScript.new(false, "TECHNIQUE_TIMING_UNAVAILABLE", "Settlement Techniques require an open Settlement Window with remaining capacity.")
+	elif definition.technique_kind == TechniqueDefinitionScript.REACTION:
+		if combat_state.current_intent == null:
+			return CommandValidationScript.new(false, "TECHNIQUE_TIMING_UNAVAILABLE", "Reaction Techniques require a visible enemy intent.")
+	elif definition.technique_kind not in [TechniqueDefinitionScript.ACTIVE, TechniqueDefinitionScript.CORE]:
+		return CommandValidationScript.new(false, "INVALID_TECHNIQUE_KIND", "This Technique kind has no manual-use rule.")
+	if combat_state.tp < definition.tp_cost:
+		return CommandValidationScript.new(false, "INSUFFICIENT_TP", "The Battle does not have enough TP for this Technique.", {"required_tp": definition.tp_cost, "available_tp": combat_state.tp})
+	if definition.effects.is_empty():
+		return CommandValidationScript.new(false, "TECHNIQUE_WITHOUT_EFFECT", "The selected Technique has no configured Effects.")
+	var effect_context = _technique_effect_context(effect_target_id)
+	for effect in definition.effects:
+		if effect == null or not effect.has_method("validate_in_context"):
+			return CommandValidationScript.new(false, "INVALID_TECHNIQUE_EFFECT", "The selected Technique contains an untyped Effect.")
+		var validation: Dictionary = effect.validate_in_context(effect_context)
+		if not validation.get("valid", false):
+			return CommandValidationScript.new(false, "TECHNIQUE_EFFECT_REJECTED", "The Technique Effect cannot resolve in the current Battle.", {"effect_id": effect.effect_id, "reason": validation.get("reason", "EFFECT_VALIDATION_FAILED")})
+	return CommandValidationScript.new(true)
+
+func execute_use_technique(technique_id: String, effect_target_id: String = "") -> Dictionary:
+	var definition = _technique_definition(technique_id)
+	var effect_context = _technique_effect_context(effect_target_id)
+	var queue = combat_resolver.begin_queue(combat_state, 256, effect_context)
+	for effect in definition.effects:
+		if not queue.enqueue_effect(effect):
+			queue.drain()
+			return {"accepted": false, "status": "TECHNIQUE_EFFECT_QUEUE_REJECTED", "message": "A Technique Effect could not be queued."}
+	var events: Array = []
+	var sequence_index: int = combat_state._next_effect_sequence_index()
+	if definition.tp_cost > 0:
+		var previous_tp: int = combat_state.tp
+		combat_state.tp -= definition.tp_cost
+		events.append(DomainEventScript.new(DomainEventScript.TP_CHANGED, {
+			"source_id": "technique.%s" % technique_id,
+			"previous_tp": previous_tp,
+			"tp": combat_state.tp,
+			"amount": -definition.tp_cost,
+			"sequence_index": sequence_index,
+		}))
+	events.append(DomainEventScript.new(DomainEventScript.TECHNIQUE_USED, {
+			"technique_id": technique_id,
+			"technique_kind": definition.technique_kind,
+			"tp_cost": definition.tp_cost,
+			"effect_target_id": effect_target_id,
+			"sequence_index": sequence_index,
+		}))
+	for event in events:
+		queue.add_event(event)
+	var result = queue.drain()
+	return {
+		"accepted": result.is_resolved(),
+		"status": result.status,
+		"events": result.events,
+		"data": {"technique_id": technique_id, "technique_kind": definition.technique_kind, "tp_cost": definition.tp_cost, "effect_target_id": effect_target_id, "queue_result": result.to_dictionary()},
+	}
+
 func resolve_character_passive(passive_definition) -> Dictionary:
 	if not passive_definition is CharacterPassiveDefinitionScript or combat_state == null or not combat_state.is_active():
 		return {"accepted": false, "status": "INVALID_CHARACTER_PASSIVE"}
 	if combat_state.triggered_signature_passive_ids.has(passive_definition.content_id):
 		return {"accepted": false, "status": "CHARACTER_PASSIVE_ALREADY_TRIGGERED"}
-	var effect_context = EffectContextScript.new(combat_state, zones, draw_wall, reserve_service, contamination_service)
+	var effect_context = _technique_effect_context("")
 	var queue = combat_resolver.begin_queue(combat_state, 256, effect_context)
 	for effect in passive_definition.effects:
 		if effect == null or not effect.has_method("validate_in_context") or not effect.validate_in_context(effect_context).get("valid", false):
@@ -177,7 +250,43 @@ func resolve_character_passive(passive_definition) -> Dictionary:
 		combat_state.triggered_signature_passive_ids.append(passive_definition.content_id)
 	return {"accepted": result.is_resolved(), "status": result.status, "events": result.events}
 
+func technique_target_instance_ids(technique_id: String) -> Array[String]:
+	var definition = _technique_definition(technique_id)
+	if definition == null:
+		return []
+	var requires_contaminated_tile := false
+	for effect in definition.effects:
+		for operation in effect.operations:
+			if str(operation.operation_id) == "PurgeContamination" and str(operation.get("instance_id")).is_empty():
+				requires_contaminated_tile = true
+	if not requires_contaminated_tile:
+		return [""]
+	var result: Array[String] = []
+	if contamination_service == null or zones == null:
+		return result
+	for zone in TileZoneScript.all():
+		for tile in zones.contents(zone):
+			if contamination_service.observe(tile.instance_id) != null:
+				result.append(str(tile.instance_id))
+	result.sort()
+	return result
 
+func _technique_definition(technique_id: String):
+	if context == null or context.content_registry == null:
+		return null
+	var definition = context.content_registry.resolve(technique_id)
+	return definition if definition is TechniqueDefinitionScript else null
+
+func _owns_technique(technique_id: String, technique_kind: String) -> bool:
+	if context == null or not context.build_state is Dictionary:
+		return false
+	if technique_kind == TechniqueDefinitionScript.CORE:
+		return str(context.build_state.get("character_core_technique_id", "")) == technique_id
+	var owned_ids: Variant = context.build_state.get("run_technique_ids", [])
+	return owned_ids is Array and owned_ids.has(technique_id)
+
+func _technique_effect_context(effect_target_id: String):
+	return EffectContextScript.new(combat_state, zones, draw_wall, reserve_service, contamination_service, settlement_window, effect_target_id)
 
 func execute_draw() -> Dictionary:
 	var draw_result = tile_actions.draw()
@@ -593,6 +702,8 @@ func _restore_combat_checkpoint(snapshot: Dictionary) -> bool:
 		if not passive_id is String or str(passive_id).is_empty():
 			return false
 		combat_state.triggered_signature_passive_ids.append(str(passive_id))
+	combat_state._next_sequence_index = int(snapshot.get("next_effect_sequence_index", 0))
+	combat_state._include_next_effect_sequence_index = snapshot.has("next_effect_sequence_index")
 	if combat_state.intent_rng != null and snapshot.get("intent_rng", {}) is Dictionary:
 		if not combat_state.intent_rng.restore(snapshot.get("intent_rng", {})):
 			return false

@@ -30,6 +30,7 @@ func run() -> Array[String]:
 	test_boss_exposes_the_three_public_phases(failures)
 	test_boss_reward_rule_breakers_are_registered_and_typed(failures)
 	test_act_two_boss_rule_breakers_are_separate_stable_typed_content(failures)
+	test_act_two_encounter_package_uses_stable_content(failures)
 	test_yaku_compatibility_and_new_typed_hooks(failures)
 	test_pools_have_stable_deterministic_membership(failures)
 	test_no_core_code_content_can_be_added_and_validated(failures)
@@ -212,6 +213,77 @@ func test_act_two_boss_rule_breakers_are_separate_stable_typed_content(failures:
 	var act_one_pool = registry.resolve(Phase2Catalog.BOSS_RULE_BREAKER_POOL_ID)
 	act_one_ids.sort()
 	assert_true(act_one_pool.entry_ids() == act_one_ids, "the Phase 2 Act 1 Boss pool contract remains unchanged", failures)
+
+func test_act_two_encounter_package_uses_stable_content(failures: Array[String]) -> void:
+	var registry := ContentRegistry.new()
+	Phase2Catalog.register_all(registry)
+	var registration = AlphaActTwoCatalog.register_all(registry)
+	assert_true(registration.is_valid(), "the Act 2 encounter package registers through the typed content catalog", failures)
+	assert_true(registry.validate().is_valid(), "the combined catalogs validate all Act 2 encounter references", failures)
+
+	var normal_ids: Array = AlphaActTwoCatalog.ACT_TWO_NORMAL_ENEMY_IDS.duplicate()
+	var unique_normal_ids := {}
+	for enemy_id in normal_ids:
+		unique_normal_ids[enemy_id] = true
+	assert_true(normal_ids.size() == 4 and unique_normal_ids.size() == 4, "Act 2 adds exactly four stable, distinct Normal enemy IDs", failures)
+	var role_counts := {EnemyDefinition.NORMAL: 0, EnemyDefinition.ELITE: 0, EnemyDefinition.BOSS: 0}
+	for definition in registry.enumerate():
+		if definition is EnemyDefinition:
+			role_counts[definition.role] = int(role_counts.get(definition.role, 0)) + 1
+	assert_true(role_counts[EnemyDefinition.NORMAL] == 8, "the combined Acts have exactly eight Normal enemies", failures)
+	assert_true(role_counts[EnemyDefinition.ELITE] == 2, "the combined Acts have exactly two Elites", failures)
+	assert_true(role_counts[EnemyDefinition.BOSS] == 2, "the combined Acts have exactly two Bosses", failures)
+
+	for enemy_id in normal_ids + [AlphaActTwoCatalog.ACT_TWO_ELITE_ENEMY_ID, AlphaActTwoCatalog.ACT_TWO_BOSS_ID]:
+		var enemy = registry.resolve(enemy_id)
+		assert_true(enemy is EnemyDefinition, "%s resolves to a typed Act 2 EnemyDefinition" % enemy_id, failures)
+		if enemy is EnemyDefinition:
+			assert_true(enemy.intent_graph is IntentGraph and enemy.intent_graph.validation().is_valid(), "%s has a valid Intent Graph" % enemy_id, failures)
+			assert_true(enemy.intent_graph.intents().size() >= 2, "%s exposes a multi-step Intent Graph" % enemy_id, failures)
+
+	var boss = registry.resolve(AlphaActTwoCatalog.ACT_TWO_BOSS_ID)
+	if boss is EnemyDefinition:
+		var phase_ids: Array[String] = []
+		for phase in boss.boss_phases:
+			phase_ids.append(str(phase.get("phase_id", "")))
+			assert_true(phase.get("intent_graph") is IntentGraph and phase["intent_graph"].validation().is_valid(), "Act 2 Boss phase %s has a valid Intent Graph" % phase.get("phase_id", ""), failures)
+		assert_true(phase_ids == ["counterfeit_tempo", "mirrored_build", "final_contract"], "the Act 2 Boss has three ordered, public phases", failures)
+
+	for index in AlphaActTwoCatalog.ACT_TWO_NORMAL_ENCOUNTER_IDS.size():
+		var enemy_id: String = normal_ids[index]
+		_assert_act_two_encounter_variants(registry, AlphaActTwoCatalog.ACT_TWO_NORMAL_ENCOUNTER_IDS[index], enemy_id, EncounterDefinition.NORMAL, failures)
+	_assert_act_two_encounter_variants(registry, AlphaActTwoCatalog.ACT_TWO_ELITE_ENCOUNTER_ID, AlphaActTwoCatalog.ACT_TWO_ELITE_ENEMY_ID, EncounterDefinition.ELITE, failures)
+	_assert_act_two_encounter_variants(registry, AlphaActTwoCatalog.ACT_TWO_BOSS_ENCOUNTER_ID, AlphaActTwoCatalog.ACT_TWO_BOSS_ID, EncounterDefinition.BOSS, failures)
+
+	var act_two_event_ids: Array = AlphaActTwoCatalog.ACT_TWO_EVENT_IDS.duplicate()
+	act_two_event_ids.sort()
+	var unique_event_ids := {}
+	for event_id in act_two_event_ids:
+		unique_event_ids[event_id] = true
+	var actual_event_ids: Array = []
+	for definition in registry.enumerate():
+		if definition is EventDefinition:
+			actual_event_ids.append(definition.content_id)
+	actual_event_ids.sort()
+	assert_true(AlphaActTwoCatalog.ACT_TWO_EVENT_IDS.size() == 6 and unique_event_ids.size() == 6 and actual_event_ids.size() == 12, "the two Acts have exactly twelve Event identities, including six distinct Act 2 entries", failures)
+	for event_id in AlphaActTwoCatalog.ACT_TWO_EVENT_IDS:
+		var event = registry.resolve(event_id)
+		assert_true(event is EventDefinition, "%s resolves to an Act 2 EventDefinition" % event_id, failures)
+		if event is EventDefinition:
+			assert_true(event.choices.size() >= 2 and not event.legal_choice_ids().has(""), "%s exposes stable legal choices" % event_id, failures)
+			var has_typed_effect := false
+			for choice in event.choices:
+				for effect in choice.get("effects", []):
+					if effect is Effect or (effect is Dictionary and not str(effect.get("kind", "")).is_empty()):
+						has_typed_effect = true
+			assert_true(has_typed_effect, "%s uses an existing typed or declarative Event effect" % event_id, failures)
+
+func _assert_act_two_encounter_variants(registry, base_id: String, enemy_id: String, kind: String, failures: Array[String]) -> void:
+	for encounter_id in [base_id, "%s.a" % base_id, "%s.b" % base_id]:
+		var encounter = registry.resolve(encounter_id)
+		assert_true(encounter is EncounterDefinition, "%s resolves to a typed EncounterDefinition" % encounter_id, failures)
+		if encounter is EncounterDefinition:
+			assert_true(encounter.encounter_kind == kind and encounter.enemy_ids == [enemy_id], "%s assigns only its intended Act 2 enemy and role" % encounter_id, failures)
 
 func test_yaku_compatibility_and_new_typed_hooks(failures: Array[String]) -> void:
 	var registry := ContentRegistry.new()

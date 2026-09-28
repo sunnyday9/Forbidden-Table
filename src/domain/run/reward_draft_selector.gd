@@ -24,6 +24,7 @@ func create_elite_build_draft(
 	draft_index: int,
 	pool_id: String,
 	configured_skip_gold: int = 10,
+	configured_skip_refinement_tokens: int = 0,
 ) -> RewardDraftScript:
 	var pool = content_registry.resolve(pool_id) if content_registry != null else null
 	if not pool is RewardPoolDefinitionScript:
@@ -45,7 +46,7 @@ func create_elite_build_draft(
 		if content_id.is_empty() or weight <= 0:
 			continue
 		var definition = content_registry.resolve(content_id)
-		if definition is RelicDefinitionScript and not owned_relics.has(content_id):
+		if definition is RelicDefinitionScript and definition.available_from_act <= int(run_state.act_index) and not owned_relics.has(content_id):
 			relic_candidates.append({"definition": definition, "weight": weight, "kind": RewardOptionScript.RELIC})
 		elif definition is TechniqueDefinitionScript and definition.technique_kind != TechniqueDefinitionScript.CORE and not owned_techniques.has(content_id):
 			technique_candidates.append({"definition": definition, "weight": weight, "kind": RewardOptionScript.RUN_TECHNIQUE})
@@ -82,6 +83,7 @@ func create_elite_build_draft(
 		"",
 		RewardOptionScript.NEUTRAL,
 		configured_skip_gold,
+		configured_skip_refinement_tokens,
 	))
 	var reward_rng_state: Dictionary = reward_rng.snapshot() if reward_rng != null and reward_rng.has_method("snapshot") else {}
 	return RewardDraftScript.new(draft_id, ELITE_BUILD, encounter_id, "ELITE", options, reward_rng_state)
@@ -184,12 +186,17 @@ func create_normal_draft(
 	encounter_id: String,
 	draft_index: int,
 	configured_skip_gold: int = 5,
+	extra_modified_tile_choice: bool = false,
 ) -> RewardDraftScript:
 	var tile_definitions: Array = _tile_definitions(content_registry)
 	var modifier_definitions: Array = _modifier_definitions(content_registry)
-	var context := _context(run_state, content_registry)
+	var context := _context(run_state, content_registry, tile_definitions)
 	var candidates: Array = []
 	for tile_definition in tile_definitions:
+		var reward_suit_bias := str(context.get("reward_tile_suit_bias", ""))
+		var off_suit_choice_cap := int(context.get("off_suit_choice_cap", -1))
+		if off_suit_choice_cap == 0 and not reward_suit_bias.is_empty() and tile_definition.suit != reward_suit_bias:
+			continue
 		candidates.append({
 			"definition": tile_definition,
 			"bias": _tile_bias(tile_definition, context),
@@ -211,6 +218,18 @@ func create_normal_draft(
 	var modified_option := _modified_candidate(run_state, content_registry, modifier_definitions, context, reward_rng)
 	if not modified_option.is_empty():
 		acquisition_options.append({"type": "MODIFIED_TILE", "candidate": modified_option})
+		if extra_modified_tile_choice:
+			var additional_modified_option := _additional_modified_candidate(
+				run_state,
+				content_registry,
+				modifier_definitions,
+				context,
+				reward_rng,
+				str(modified_option.get("target_instance_id", "")),
+				str(modified_option.get("modifier_id", "")),
+			)
+			if not additional_modified_option.is_empty():
+				acquisition_options.append({"type": "MODIFIED_TILE", "candidate": additional_modified_option})
 
 	if acquisition_options.size() < 2:
 		var second_candidate = _pick_by_bias(candidates, RewardOptionScript.NEUTRAL, selected_content_ids, reward_rng)
@@ -302,8 +321,9 @@ func build_normal_draft(
 	encounter_id: String,
 	draft_index: int,
 	configured_skip_gold: int = 5,
+	extra_modified_tile_choice: bool = false,
 ) -> RewardDraftScript:
-	return create_normal_draft(run_state, content_registry, reward_rng, encounter_id, draft_index, configured_skip_gold)
+	return create_normal_draft(run_state, content_registry, reward_rng, encounter_id, draft_index, configured_skip_gold, extra_modified_tile_choice)
 
 func _tile_definitions(content_registry) -> Array:
 	var definitions: Array = []
@@ -321,15 +341,25 @@ func _modifier_definitions(content_registry) -> Array:
 	definitions.sort_custom(func(left, right): return left.content_id < right.content_id)
 	return definitions
 
-func _context(run_state, content_registry) -> Dictionary:
+func _context(run_state, content_registry, tile_definitions: Array = []) -> Dictionary:
 	var preferred_tile_ids: Dictionary = {}
 	var character = content_registry.resolve(run_state.character_id) if content_registry != null else null
 	if character is CharacterDefinitionScript:
 		for tile_id in character.starting_tile_pool_bias:
 			preferred_tile_ids[tile_id] = true
 	var contract = content_registry.resolve(run_state.contract_id) if content_registry != null else null
+	var reward_tile_suit_bias := ""
+	var off_suit_choice_cap := -1
 	if contract is ContractDefinitionScript:
 		_add_build_bias_ids(preferred_tile_ids, contract.build_bias)
+		if contract.content_id.begins_with("alpha.contract."):
+			reward_tile_suit_bias = str(contract.reward.get("reward_tile_suit_bias", ""))
+			off_suit_choice_cap = int(contract.risk.get("normal_reward_off_suit_choice_cap", -1))
+	if not reward_tile_suit_bias.is_empty():
+		var definitions: Array = tile_definitions if not tile_definitions.is_empty() else _tile_definitions(content_registry)
+		for tile_definition in definitions:
+			if tile_definition.suit == reward_tile_suit_bias:
+				preferred_tile_ids[tile_definition.content_id] = true
 	if run_state.build_ownership != null:
 		for milestone_id in run_state.build_ownership.yaku_build_milestones.keys():
 			preferred_tile_ids[str(milestone_id)] = true
@@ -347,7 +377,12 @@ func _context(run_state, content_registry) -> Dictionary:
 		if count > dominant_count or (count == dominant_count and (dominant_suit.is_empty() or str(suit) < dominant_suit)):
 			dominant_suit = str(suit)
 			dominant_count = count
-	return {"preferred_tile_ids": preferred_tile_ids, "dominant_suit": dominant_suit}
+	return {
+		"preferred_tile_ids": preferred_tile_ids,
+		"dominant_suit": dominant_suit,
+		"reward_tile_suit_bias": reward_tile_suit_bias,
+		"off_suit_choice_cap": off_suit_choice_cap,
+	}
 
 func _add_build_bias_ids(preferred_tile_ids: Dictionary, build_bias: Dictionary) -> void:
 	for key in ["tile_id", "tile_ids", "preferred_tile_ids", "tiles"]:
@@ -359,6 +394,8 @@ func _add_build_bias_ids(preferred_tile_ids: Dictionary, build_bias: Dictionary)
 			preferred_tile_ids[value] = true
 
 func _tile_bias(tile_definition, context: Dictionary) -> String:
+	if not str(context.get("reward_tile_suit_bias", "")).is_empty() and tile_definition.suit == str(context.reward_tile_suit_bias):
+		return RewardOptionScript.SYNERGY
 	if context.preferred_tile_ids.has(tile_definition.content_id):
 		return RewardOptionScript.SYNERGY
 	if not str(context.dominant_suit).is_empty():
@@ -381,6 +418,28 @@ func _modified_candidate(run_state, content_registry, modifier_definitions: Arra
 		"target_instance_id": target_instance.instance_id,
 		"bias": _tile_bias(target_definition, context),
 	}
+
+func _additional_modified_candidate(run_state, content_registry, modifier_definitions: Array, context: Dictionary, reward_rng, excluded_instance_id: String, excluded_modifier_id: String) -> Dictionary:
+	if modifier_definitions.is_empty() or run_state.tile_pool == null or run_state.tile_pool.tile_instances.is_empty():
+		return {}
+	var candidates: Array = []
+	for tile_instance in run_state.tile_pool.tile_instances:
+		var tile_definition = content_registry.resolve(tile_instance.definition_id)
+		if not tile_definition is TileDefinitionScript:
+			continue
+		for modifier_definition in modifier_definitions:
+			if tile_instance.instance_id == excluded_instance_id and modifier_definition.content_id == excluded_modifier_id:
+				continue
+			candidates.append({
+				"tile_id": tile_definition.content_id,
+				"modifier_id": modifier_definition.content_id,
+				"target_instance_id": tile_instance.instance_id,
+				"bias": _tile_bias(tile_definition, context),
+			})
+	if candidates.is_empty():
+		return {}
+	var index: int = reward_rng.next_int(0, candidates.size() - 1) if reward_rng != null else 0
+	return candidates[index]
 
 func _pick_by_bias(candidates: Array, desired_bias: String, selected_content_ids: Dictionary, reward_rng) -> Dictionary:
 	var matching: Array = []
