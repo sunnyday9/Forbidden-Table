@@ -1,5 +1,10 @@
 ; Engine configuration file.
-; This project is pinned to Godot 4.7.2 stable.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
 
 config_version=5
 
@@ -7,8 +12,8 @@ config_version=5
 
 config/name="Forbidden Table"
 config/version="stage3-alpha-playable-1"
-config/features=PackedStringArray("4.7", "GL Compatibility")
 run/main_scene="res://scenes/run/run_scene.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [autoload]
 
@@ -21,11 +26,8 @@ window/size/viewport_height=540
 
 [internationalization]
 
-locale/fallback="en"
 locale/translations=PackedStringArray("res://localization/en.en.translation", "res://localization/zh_CN.zh_CN.translation")
 pseudolocalization/expansion_ratio=0.3
-pseudolocalization/skip_placeholders=true
-rendering/root_node_auto_translate=true
 
 [rendering]
 

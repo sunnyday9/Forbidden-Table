@@ -4,3 +4,5 @@
 
 # Godot generates locale resources from the checked-in CSV catalogs.
 localization/*.translation
+/.codex-worktrees/
+/evidence/
